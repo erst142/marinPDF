@@ -122,6 +122,38 @@ $ErrorActionPreference = 'Continue'
 if ($LASTEXITCODE -ne 0) { throw "makeappx не собрал пакет (код $LASTEXITCODE)" }
 $ErrorActionPreference = 'Stop'
 
+# --- Самоподписанный сертификат --------------------------------------------
+# Тот же сертификат, что делает `New-SelfSignedCertificate`: `CN=marinPDF`, ключ
+# RSA 2048, подпись SHA256, срок десять лет.
+#
+# Расширений два. Первое — «подпись кода» (1.3.6.1.5.5.7.3.3): без него пакет с
+# COM-расширением оболочки Windows не принимается. Второе — назначение ключа
+# «цифровая подпись»: им сертификат подписывает пакет.
+#
+# Ключ берём из CAPI (`RSACryptoServiceProvider`), а не из `RSA.Create()`: ключ
+# последнего живёт только в памяти, и в хранилище сертификат попадает без
+# приватной части — подписать им пакет нечем.
+function New-MarinPdfSigningCertificate {
+    $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider 2048
+    $request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+        'CN=marinPDF',
+        $rsa,
+        [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+        [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+
+    $usage = [System.Security.Cryptography.OidCollection]::new()
+    $usage.Add([System.Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.3')) | Out-Null
+    $request.CertificateExtensions.Add(
+        [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($usage, $true))
+    $request.CertificateExtensions.Add(
+        [System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new(
+            [System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature, $true))
+
+    return $request.CreateSelfSigned(
+        [DateTimeOffset]::UtcNow.AddDays(-1),
+        [DateTimeOffset]::UtcNow.AddYears(10))
+}
+
 # --- 3. Подпись --------------------------------------------------------------
 # Пакет с COM-расширением оболочки Windows не принимает неподписанным:
 # неподписанным разрешаются только обычные приложения. Значит, подпись нужна.
@@ -132,27 +164,60 @@ $ErrorActionPreference = 'Stop'
 # раз спрашивает об этом человека.
 Write-Host 'Подписываю пакет...' -ForegroundColor Cyan
 $signtool = Find-SdkTool 'signtool'
-$cert = Get-ChildItem 'Cert:\CurrentUser\My' |
-    Where-Object { $_.Subject -eq 'CN=marinPDF' -and $_.HasPrivateKey } |
-    Sort-Object NotAfter -Descending |
-    Select-Object -First 1
-if (-not $cert) {
-    $cert = New-SelfSignedCertificate -Subject 'CN=marinPDF' `
-        -CertStoreLocation 'Cert:\CurrentUser\My' `
-        -KeyExportPolicy Exportable -KeyUsage DigitalSignature `
-        -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 `
-        -NotAfter (Get-Date).AddYears(10) `
-        -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3')
-    Write-Host "Создан сертификат: $($cert.Thumbprint)" -ForegroundColor DarkGray
+
+# Хранилище сертификатов берём через .NET, а не через диск `Cert:`.
+# Диск живёт в модуле `Microsoft.PowerShell.Security`, и на сборочном сервере
+# GitHub этот модуль не грузится: Windows PowerShell наследует от PowerShell 7
+# путь модулей седьмой версии, а тот модуль собран под .NET и в Windows
+# PowerShell не грузится. Диска `Cert:` в сеансе нет, и `Get-ChildItem
+# `Cert:\...` падает с «Cannot find drive». Тот же провайдер нужен и
+# `New-SelfSignedCertificate`, поэтому сертификат создаём сами.
+$store = [System.Security.Cryptography.X509Certificates.X509Store]::new('My', 'CurrentUser')
+$store.Open('ReadWrite')
+try {
+    $cert = $store.Certificates |
+        Where-Object { $_.Subject -eq 'CN=marinPDF' -and $_.HasPrivateKey } |
+        Sort-Object NotAfter -Descending |
+        Select-Object -First 1
 }
-# Без метки времени: подпись живёт, пока жив сертификат (десять лет).
-$ErrorActionPreference = 'Continue'
-& $signtool sign /sha1 $cert.Thumbprint /fd SHA256 $msix | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "signtool не подписал пакет (код $LASTEXITCODE)" }
-$ErrorActionPreference = 'Stop'
+finally {
+    $store.Close()
+}
+
+if ($cert) {
+    # Сертификат уже лежит в хранилище: подписываем им, ключ signtool находит
+    # там сам.
+    # Без метки времени: подпись живёт, пока жив сертификат (десять лет).
+    $ErrorActionPreference = 'Continue'
+    & $signtool sign /sha1 $cert.Thumbprint /fd SHA256 $msix | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "signtool не подписал пакет (код $LASTEXITCODE)" }
+    $ErrorActionPreference = 'Stop'
+}
+else {
+    # Сертификата в хранилище нет — создаём свой. Ключ, созданный в памяти,
+    # в хранилище не остаётся, и signtool по отпечатку его не найдёт:
+    # подписываем файлом ключа (PFX) с одноразовым паролем.
+    $cert = New-MarinPdfSigningCertificate
+    Write-Host "Создан сертификат: $($cert.Thumbprint)" -ForegroundColor DarkGray
+    $password = [Guid]::NewGuid().ToString('N')
+    $pfx = Join-Path ([System.IO.Path]::GetTempPath()) 'marinpdf-signing.pfx'
+    try {
+        [IO.File]::WriteAllBytes($pfx, $cert.Export(
+            [System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx, $password))
+        $ErrorActionPreference = 'Continue'
+        & $signtool sign /f $pfx /p $password /fd SHA256 $msix | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "signtool не подписал пакет (код $LASTEXITCODE)" }
+        $ErrorActionPreference = 'Stop'
+    }
+    finally {
+        Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+    }
+}
 
 $cer = Join-Path $Resources 'marinpdf-shell.cer'
-Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+# Публичная часть — тот же DER, что Windows кладёт в «Доверенные корни».
+[IO.File]::WriteAllBytes($cer, $cert.Export(
+    [System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
 
 # --- 4. Ресурсы --------------------------------------------------------------
 # DLL в ресурсы программы больше не копируется: она лежит внутри пакета MSIX,
