@@ -4,6 +4,12 @@
  * Порядок провайдеров важен: настройки читаются из хранилища браузера ещё до
  * первой отрисовки, а разметка и состояние просмотра нужны и ленте, и строке
  * состояния — поэтому они оборачивают всё окно, а не только область страниц.
+ *
+ * Язык стоит сразу под настройками и выше всех остальных: провайдеры стора,
+ * разметки, рецензирования и форм берут перевод из контекста прямо в своём
+ * теле, и провайдер языка обязан быть над ними. Иначе useLang падает с
+ * «useLang используется вне LangProvider», и окно открывается экраном
+ * восстановления.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -256,21 +262,21 @@ export default function App() {
   return (
     <ErrorBoundary>
       <SettingsProvider>
-        <ThemeProvider>
-          <StoreProvider>
-            <ViewProvider>
-              <MarkupProvider>
-                <ReviewProvider>
-                  <FormsProvider>
-                    <LangProvider>
+        <LangProvider>
+          <ThemeProvider>
+            <StoreProvider>
+              <ViewProvider>
+                <MarkupProvider>
+                  <ReviewProvider>
+                    <FormsProvider>
                       <Shell />
-                    </LangProvider>
-                  </FormsProvider>
-                </ReviewProvider>
-              </MarkupProvider>
-            </ViewProvider>
-          </StoreProvider>
-        </ThemeProvider>
+                    </FormsProvider>
+                  </ReviewProvider>
+                </MarkupProvider>
+              </ViewProvider>
+            </StoreProvider>
+          </ThemeProvider>
+        </LangProvider>
       </SettingsProvider>
     </ErrorBoundary>
   );
