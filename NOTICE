@@ -25,9 +25,10 @@ PDFium
 ONNX Runtime
   Copyright (c) Microsoft Corporation
   License: MIT
-  Used as: onnxruntime.dll, the inference engine for local translation and
-  recognition. The binary is downloaded at build time by the ort crate and
-  loaded by the import table of the executable.
+  Used as: the inference engine for local translation and recognition. The
+  binary is downloaded at build time by the ort crate and linked into the
+  executable statically, so it ships as part of the program, not as a
+  separate file.
   License text: resources/licenses/onnxruntime-LICENSE.txt
 
 DirectML

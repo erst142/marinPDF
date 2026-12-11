@@ -302,8 +302,9 @@ Tauri и моделей.
   FreeType, libjpeg-turbo, libpng, Little CMS, libopenjpeg, simdutf, zlib и
   другие) — их лицензии лежат в `src-tauri/resources/licenses/pdfium/`.
 * **ONNX Runtime** — MIT, Microsoft Corporation: движок локального перевода и
-  распознавания (`onnxruntime.dll`).
-* **DirectML** — MIT, Microsoft Corporation: провайдер исполнения.
+  распознавания; влинкован в программу статически.
+* **DirectML** — MIT, Microsoft Corporation: провайдер исполнения
+  (`DirectML.dll`).
 * **Tauri** — MIT OR Apache-2.0: оболочка приложения. Шаблон установщика NSIS
   и файлы языков взяты из шаблонов Tauri, изменения описаны в заголовке
   каждого файла.

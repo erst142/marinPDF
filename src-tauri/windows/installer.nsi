@@ -725,13 +725,14 @@ Section Install
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
 
-  ; ONNX Runtime и DirectML: их скачивает крейт ort при сборке, и оба
-  ; стоят в таблице импорта программы — без них приложение не запустится.
-  ; Копируем из каталога сборки, если они там есть: /nonfatal оставляет
-  ; сборку в силе, когда файла нет. Лицензия обоих (MIT, Microsoft
-  ; Corporation) едет рядом, в resources\licenses.
-  ${GetParent} "${{MAINBINARYSRCPATH}}" $MPBinDir
-  File /nonfatal "$MPBinDir\onnxruntime.dll"
+  ; DirectML — провайдер исполнения ONNX Runtime, и он стоит в таблице
+  ; импорта программы: без него приложение не запустится. Сам ONNX Runtime
+  ; линкуется статически, отдельной DLL в поставке нет.
+  ;
+  ; Путь к DLL — каталог, где лежит собранная программа, и скобки здесь
+  ; одинарные: в двойных шаблон Tauri выжигает имя в пустоту, и NSIS ищет
+  ; файл по пустому пути — молча, потому что /nonfatal.
+  ${GetParent} "${MAINBINARYSRCPATH}" $MPBinDir
   File /nonfatal "$MPBinDir\DirectML.dll"
 
   !insertmacro MARINPDF_STAGE "$(mpStageRegister)"
@@ -872,8 +873,7 @@ Section Uninstall
   ; Copy main executable
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
 
-  ; Движок инференса и провайдер DirectML — их копирует установщик.
-  Delete "$INSTDIR\onnxruntime.dll"
+  ; Провайдер исполнения DirectML — его копирует установщик.
   Delete "$INSTDIR\DirectML.dll"
 
   ; Delete resources

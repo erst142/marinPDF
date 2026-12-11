@@ -16,7 +16,7 @@ pdfium/                        лицензии библиотек, из кот�
 
 onnxruntime-LICENSE.txt        MIT, Microsoft Corporation. Движок инференса:
                                бинарник скачивается при сборке крейтом ort
-                               и грузится из таблицы импорта программы.
+                               и влинкован в программу статически.
 
 DirectML-LICENSE.txt           MIT, Microsoft Corporation. Провайдер
                                исполнения DirectML для ONNX Runtime.
