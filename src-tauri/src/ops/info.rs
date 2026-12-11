@@ -23,6 +23,7 @@ use unicode_bidi::BidiClass;
 use crate::error::{AppError, AppResult};
 use crate::ops::columns;
 use crate::ops::regions;
+use crate::ops::tables;
 use crate::ops::BoxRect;
 use crate::pdfdoc::{self, Rect};
 use crate::pdfium_engine;
@@ -1614,17 +1615,14 @@ fn filled_tables(
         }
         for (line_index, line) in lines.iter().enumerate() {
             for (word_index, word) in line.words.iter().enumerate() {
-                let center_x = (word.rect.x0 + word.rect.x1) / 2.0;
-                let center_y = (word.rect.y0 + word.rect.y1) / 2.0;
-                let Some(cell) = cells.iter_mut().find(|cell| {
-                    center_x >= cell.rect.x0
-                        && center_x <= cell.rect.x1
-                        && center_y >= cell.rect.y0
-                        && center_y <= cell.rect.y1
-                }) else {
+                // Ячейка — по площади пересечения: слово, перекрывающее
+                // границу, принадлежит той ячейке, где больше его текста.
+                // По центру такое слово уезжало к соседу или теряло ячейку
+                // вовсе, и группа ячейки рвалась надвое.
+                let Some(index) = cell_by_overlap(&cells, word.rect) else {
                     continue;
                 };
-                cell.refs.push((line_index, word_index));
+                cells[index].refs.push((line_index, word_index));
             }
         }
         cells.retain(|cell| !cell.refs.is_empty());
@@ -1695,6 +1693,51 @@ fn same_row(a: &Word, b: &Word) -> bool {
     common >= 0.5 * a.rect.height().min(b.rect.height())
 }
 
+/// Площадь пересечения двух прямоугольников.
+fn overlap_area(a: Rect, b: Rect) -> f32 {
+    let width = (a.x1.min(b.x1) - a.x0.max(b.x0)).max(0.0);
+    let height = (a.y1.min(b.y1) - a.y0.max(b.y0)).max(0.0);
+    width * height
+}
+
+/// Ячейка, в которую слово попало больше всего.
+///
+/// Площадь пересечения, а не центр: слово, перекрывающее границу, делится
+/// между соседями, и принадлежит той ячейке, где больше его текста. По
+/// центру такое слово уезжало к соседу или теряло ячейку вовсе — и группа
+/// ячейки рвалась надвое.
+fn cell_by_overlap(cells: &[TableCell], rect: Rect) -> Option<usize> {
+    let mut best: Option<(f32, usize)> = None;
+    for (index, cell) in cells.iter().enumerate() {
+        let share = share_in_cell(rect, cell.rect);
+        if share < CELL_SHARE {
+            continue;
+        }
+        if best.map(|(value, _)| share > value).unwrap_or(true) {
+            best = Some((share, index));
+        }
+    }
+    best.map(|(_, index)| index)
+}
+
+/// Доля слова, попавшая в ячейку.
+///
+/// Меньше половины — ячейка лишь задела слово краем, и слово ей не
+/// принадлежит. Вертикальный текст на поле рядом с плашкой задевал её на
+/// треть слова — и тянул за собой ячейку: текст с поля читался как
+/// содержимое плашки. Половина — граница: слово на шве ячеек ещё принадлежит
+/// одной из них, а задевшее ячейку краем — уже нет.
+fn share_in_cell(word: Rect, cell: Rect) -> f32 {
+    let area = word.width() * word.height();
+    if area <= 0.0 {
+        return 0.0;
+    }
+    overlap_area(word, cell) / area
+}
+
+/// Какая доля слова должна попасть в ячейку, чтобы слово ей принадлежало.
+const CELL_SHARE: f32 = 0.5;
+
 /// Ячейка таблицы, в которой стоит слово.
 ///
 /// Вместе с рамкой ячейки в координатах страницы: по ней интерфейс кладёт
@@ -1705,33 +1748,38 @@ fn cell_of(
     rect: Rect,
     to_display: &impl Fn(f32, f32) -> (f32, f32),
 ) -> Option<TableCellRef> {
-    let center_x = (rect.x0 + rect.x1) / 2.0;
-    let center_y = (rect.y0 + rect.y1) / 2.0;
+    // Ячейка выбирается по площади пересечения — тем же правилом, что и в
+    // потоке таблицы. По центру слова слово на границе уезжало к соседу или
+    // теряло ячейку вовсе, и контейнер ячейки рвался надвое. Но ячейка должна
+    // накрывать не меньше половины слова: текст, лишь задевший её краем, ей
+    // не принадлежит.
+    let mut best: Option<(f32, usize, usize)> = None;
     for (index, grid) in grids.iter().enumerate() {
-        for cell in &grid.cells {
-            if center_x < cell.rect.x0
-                || center_x > cell.rect.x1
-                || center_y < cell.rect.y0
-                || center_y > cell.rect.y1
-            {
+        for (cell_index, cell) in grid.cells.iter().enumerate() {
+            let share = share_in_cell(rect, cell.rect);
+            if share < CELL_SHARE {
                 continue;
             }
-            let (ax, ay) = to_display(cell.rect.x0, cell.rect.y1);
-            let (bx, by) = to_display(cell.rect.x1, cell.rect.y0);
-            return Some(TableCellRef {
-                table_id: index as u32 + 1,
-                row: cell.row,
-                col: cell.col,
-                bbox: CellBox {
-                    left: ax.min(bx),
-                    top: ay.min(by),
-                    width: (bx - ax).abs(),
-                    height: (by - ay).abs(),
-                },
-            });
+            if best.map(|(value, _, _)| share > value).unwrap_or(true) {
+                best = Some((share, index, cell_index));
+            }
         }
     }
-    None
+    let (_, index, cell_index) = best?;
+    let cell = &grids[index].cells[cell_index];
+    let (ax, ay) = to_display(cell.rect.x0, cell.rect.y1);
+    let (bx, by) = to_display(cell.rect.x1, cell.rect.y0);
+    Some(TableCellRef {
+        table_id: index as u32 + 1,
+        row: cell.row,
+        col: cell.col,
+        bbox: CellBox {
+            left: ax.min(bx),
+            top: ay.min(by),
+            width: (bx - ax).abs(),
+            height: (by - ay).abs(),
+        },
+    })
 }
 
 /// Доля площади внутреннего прямоугольника, лежащая внутри внешнего.
@@ -2378,6 +2426,32 @@ pub fn page_text_layer_of(doc: &PdfDocument<'_>, number: u32) -> AppResult<PageT
     page_text_layer_from(doc, number, None)
 }
 
+/// Таблицы, нарисованные линиями.
+///
+/// Заливок у такой таблицы нет, и по заливкам она для просмотрщика не
+/// отличима от обычного текста: слова её ячеек склеиваются в одну строку, и
+/// выделение ползёт по всей строке таблицы. Линии дают настоящие, видимые
+/// границы — по ним ячейки видны, и рамка ячейки совпадает с рисунком.
+///
+/// Линейки ищет `ops::tables`: там же, где ищутся таблицы для извлечения,
+/// и тем же приёмом — тонкий прямоугольник считается линией независимо от
+/// того, нарисован он обводкой или заливкой.
+fn ruled_grids(page: &PdfPage, glyphs: &[Glyph]) -> Vec<regions::TableRegion> {
+    let area = Rect::new(0.0, 0.0, page.width().value, page.height().value);
+    let (verticals, horizontals) = tables::find_rulings(page, area);
+    if verticals.len() < 3 || horizontals.len() < 3 {
+        return Vec::new();
+    }
+    // Только прямой текст: слова, идущие вдоль оси Y, в сетку таблицы не
+    // попадают и ячейку только сбивают.
+    let words: Vec<Rect> = glyphs
+        .iter()
+        .filter(|glyph| glyph.direction == Direction::Right)
+        .map(|glyph| glyph.rect)
+        .collect();
+    regions::detect_ruled_grid_cells(&verticals, &horizontals, &words)
+}
+
 /// Слой страницы по **уже открытому** документу и, если он есть, по исходному
 /// файлу.
 ///
@@ -2407,9 +2481,19 @@ pub fn page_text_layer_from(
 
     // Заливки и регионы — из исходного файла. Их читает `doccache`: разбор
     // документа один на файл, и перевод с правкой берут тот же самый.
-    let (fills, found, grids) = page_fills_and_regions(source, number);
+    let (fills, found, mut grids) = page_fills_and_regions(source, number);
 
-    let (text_lines, column_rects) = page_text_lines_with_columns_in(&page, &found, &grids)?;
+    // Глифы достаются один раз: по ним и строки собираются, и ячейки таблиц,
+    // нарисованных линиями, ищутся.
+    let glyphs = page_glyphs(&page)?;
+    let upright = Direction::upright(page_rotation(&page));
+    // Таблица, нарисованная линиями, заливок не имеет — по заливкам её нет.
+    // Линии дают настоящие границы: слова её ячеек не склеиваются в одну
+    // строку, а рамка ячейки совпадает с нарисованной сеткой.
+    grids.extend(ruled_grids(&page, &glyphs));
+
+    let (text_lines, column_rects) =
+        lines_by_direction_with_columns_in(glyphs, upright, &found, &grids);
     let mut lines = Vec::new();
     for line in text_lines.iter() {
         let text = line.text();
@@ -2713,6 +2797,43 @@ mod tests {
     /// Направление поворота `(a, b)` с верхом букв, повёрнутым туда же.
     fn turned(a: f32, b: f32) -> Direction {
         Direction::from_matrix(a, b, -b, a)
+    }
+
+    /// Слово с рамкой и кеглем 12 — как его видит разбор страницы.
+    fn word_at(text: &str, rect: Rect) -> Word {
+        Word {
+            text: text.to_string(),
+            rect,
+            ink_rect: None,
+            font_size: 12.0,
+            style: 0,
+            first_index: 0,
+            last_index: 0,
+        }
+    }
+
+    #[test]
+    fn words_of_two_columns_join_one_line_but_are_cut_by_the_columns() {
+        // Слова колонок стоят на одной базовой линии: на слове строки это не
+        // видно. Разрезают их колонки — см. `split_columns`, где разрыв
+        // считается по геометрии межколонника, а не по порогу в кеглях.
+        let words = vec![
+            word_at("левая", Rect::new(50.0, 100.0, 110.0, 112.0)),
+            word_at("правая", Rect::new(300.0, 100.0, 360.0, 112.0)),
+        ];
+        let lines = group_lines(words);
+        assert_eq!(lines.len(), 1, "слова одной базовой линии — одна строка");
+    }
+
+    #[test]
+    fn words_of_one_line_join_despite_a_space() {
+        // Разрыв в кегль — обычный пробел при разреженном наборе.
+        let words = vec![
+            word_at("левая", Rect::new(50.0, 100.0, 110.0, 112.0)),
+            word_at("правая", Rect::new(122.0, 100.0, 182.0, 112.0)),
+        ];
+        let lines = group_lines(words);
+        assert_eq!(lines.len(), 1, "слова одной строки остаются одной строкой");
     }
 
     #[test]

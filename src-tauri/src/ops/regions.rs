@@ -16,6 +16,8 @@
 //! аббревиатура, справа расшифровка, между ними широкий зазор. Их находит
 //! [`borderless_tables`] — по строкам текста, которые передаёт разбор страницы.
 
+use std::collections::HashSet;
+
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
 use crate::editor::content;
@@ -912,6 +914,132 @@ pub struct TableRegion {
     pub bbox: Rect,
     /// Ячейки в порядке строк и столбцов.
     pub cells: Vec<TableCellBox>,
+}
+
+/// Ячейки таблицы, нарисованной линиями.
+///
+/// Линии дают настоящие, видимые границы: рамка ячейки совпадает с
+/// нарисованной сеткой. Заливок у такой таблицы нет вовсе, и по заливкам она
+/// для просмотрщика не отличима от обычного текста: слова её ячеек
+/// склеиваются в одну строку, а курсор в пустом поле ячейки утягивает
+/// выделение в соседнюю строку.
+///
+/// Сетка строится по полосам между линиями. Ячейка, в которой нет слов, ячейкой
+/// не считается: пустых пересечений сетки на странице бывает много, и
+/// оставлять их в таблице значит завалить слой пустыми контейнерами.
+pub fn detect_ruled_grid_cells(
+    verticals: &[f32],
+    horizontals: &[f32],
+    words: &[Rect],
+) -> Vec<TableRegion> {
+    if verticals.len() < 3 || horizontals.len() < 3 {
+        return Vec::new();
+    }
+    let mut used: HashSet<(usize, usize)> = HashSet::new();
+    for word in words {
+        let center_x = (word.x0 + word.x1) / 2.0;
+        let center_y = (word.y0 + word.y1) / 2.0;
+        let (Some(col), Some(row)) = (
+            band_of(verticals, center_x),
+            band_of(horizontals, center_y),
+        ) else {
+            continue;
+        };
+        used.insert((row, col));
+    }
+    // Меньше четырёх ячеек — это не таблица, а рамка или подчёркивание.
+    if used.len() < 4 {
+        return Vec::new();
+    }
+
+    // Ячейки группируются по соседству: таблица на странице одна, а линии
+    // вокруг неё — рамки и подчёркивания, и в одну таблицу они не сойдутся.
+    let mut tables: Vec<TableRegion> = Vec::new();
+    let mut rest = used;
+    while let Some(start) = rest.iter().next().copied() {
+        rest.remove(&start);
+        let mut component = Vec::new();
+        let mut stack = vec![start];
+        while let Some((row, col)) = stack.pop() {
+            component.push((row, col));
+            for next in [
+                (row + 1, col),
+                (row.wrapping_sub(1), col),
+                (row, col + 1),
+                (row, col.wrapping_sub(1)),
+            ] {
+                if rest.remove(&next) {
+                    stack.push(next);
+                }
+            }
+        }
+        let mut rows: Vec<usize> = component.iter().map(|(row, _)| *row).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let mut cols: Vec<usize> = component.iter().map(|(_, col)| *col).collect();
+        cols.sort_unstable();
+        cols.dedup();
+        let mut cells: Vec<TableCellBox> = Vec::with_capacity(component.len());
+        for (row, col) in component {
+            let Some(row_index) = rows.iter().position(|value| *value == row) else {
+                continue;
+            };
+            let Some(col_index) = cols.iter().position(|value| *value == col) else {
+                continue;
+            };
+            cells.push(TableCellBox {
+                row: row_index,
+                col: col_index,
+                row_span: 1,
+                col_span: 1,
+                rect: Rect::new(
+                    verticals[col],
+                    horizontals[row],
+                    verticals[col + 1],
+                    horizontals[row + 1],
+                ),
+            });
+        }
+        if cells.is_empty() {
+            continue;
+        }
+        let mut bbox = cells[0].rect;
+        for cell in cells.iter().skip(1) {
+            bbox = Rect::new(
+                bbox.x0.min(cell.rect.x0),
+                bbox.y0.min(cell.rect.y0),
+                bbox.x1.max(cell.rect.x1),
+                bbox.y1.max(cell.rect.y1),
+            );
+        }
+        tables.push(TableRegion { bbox, cells });
+    }
+    // Порядок чтения: сверху вниз, слева направо.
+    tables.sort_by(|a, b| {
+        b.bbox
+            .y1
+            .partial_cmp(&a.bbox.y1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(
+                a.bbox
+                    .x0
+                    .partial_cmp(&b.bbox.x0)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+    });
+    tables
+}
+
+/// Полоса, в которую попадает координата: между соседними линиями.
+fn band_of(lines: &[f32], value: f32) -> Option<usize> {
+    if lines.len() < 2 {
+        return None;
+    }
+    let index = lines.partition_point(|line| *line <= value);
+    if index == 0 || index >= lines.len() {
+        return None;
+    }
+    Some(index - 1)
 }
 
 /// Настоящие ячейки таблицы: прямоугольники заливки, собранные в сетку.
@@ -1876,6 +2004,43 @@ mod tests {
     #[test]
     fn a_stroke_is_not_a_fill() {
         assert!(scan(b"0 0 100 100 re S").is_empty());
+    }
+
+    #[test]
+    fn a_table_drawn_with_lines_gets_its_cells() {
+        // Сетка 2×2: вертикали на 10 и 50, горизонтали на 10 и 30.
+        let verticals = [10.0, 50.0, 90.0];
+        let horizontals = [10.0, 30.0, 50.0];
+        let words = vec![
+            Rect::new(20.0, 35.0, 40.0, 45.0),
+            Rect::new(60.0, 35.0, 80.0, 45.0),
+            Rect::new(20.0, 15.0, 40.0, 25.0),
+            Rect::new(60.0, 15.0, 80.0, 25.0),
+        ];
+        let tables = detect_ruled_grid_cells(&verticals, &horizontals, &words);
+        assert_eq!(tables.len(), 1, "таблица одна");
+        assert_eq!(tables[0].cells.len(), 4, "у таблицы четыре ячейки");
+    }
+
+    #[test]
+    fn two_tables_on_a_page_stay_apart() {
+        let verticals = [10.0, 50.0, 90.0, 200.0, 240.0, 280.0];
+        let horizontals = [10.0, 30.0, 100.0, 120.0];
+        let words = vec![
+            Rect::new(20.0, 15.0, 40.0, 25.0),
+            Rect::new(60.0, 15.0, 80.0, 25.0),
+            Rect::new(210.0, 105.0, 230.0, 115.0),
+            Rect::new(250.0, 105.0, 270.0, 115.0),
+        ];
+        let tables = detect_ruled_grid_cells(&verticals, &horizontals, &words);
+        assert_eq!(tables.len(), 2, "две таблицы остаются двумя");
+    }
+
+    #[test]
+    fn a_ruled_frame_without_words_is_not_a_table() {
+        let verticals = [10.0, 50.0, 90.0];
+        let horizontals = [10.0, 30.0, 50.0];
+        assert!(detect_ruled_grid_cells(&verticals, &horizontals, &[]).is_empty());
     }
 
     #[test]

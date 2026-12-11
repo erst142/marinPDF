@@ -38,6 +38,7 @@ import {
   MousePointer2,
   Pencil,
   QrCode,
+  Replace,
   ScanText,
   Settings2,
   Signature,
@@ -57,6 +58,7 @@ import { pointerHint, pointerLabel } from '../app/modes';
 import { signal, SIGNALS } from '../app/hotkeys';
 import { useReview } from '../app/review';
 import { insertImageOnPage } from './EditorLayer';
+import { FindReplaceDialog } from './FindReplaceDialog';
 import { ModeChip } from './ModeChip';
 import { NoteToolbar } from './NoteToolbar';
 import { useStore } from '../app/store';
@@ -239,20 +241,6 @@ function StyleGroup() {
 
 // ---------------------------------------------------------------------------
 
-/** Пипетка: API Chromium, в стандартных типах DOM его может не быть. */
-interface EyeDropperResult {
-  sRGBHex: string;
-}
-interface EyeDropperApi {
-  open: () => Promise<EyeDropperResult>;
-}
-
-/** Конструктор пипетки или `null`, если в этой сборке WebView2 её нет. */
-function eyeDropper(): (new () => EyeDropperApi) | null {
-  const ctor = (window as unknown as { EyeDropper?: new () => EyeDropperApi }).EyeDropper;
-  return ctor ?? null;
-}
-
 /** Значение для `<input type="color">`: ему нужен полный `#rrggbb`. */
 function hexColor(color: string, fallback: string): string {
   return /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
@@ -371,22 +359,57 @@ function Widths({
 function ShapeStyle() {
   const view = useView();
   const style = view.markupStyle;
-  const dropper = eyeDropper();
   const { t } = useLang();
 
+  /**
+   * Пипетка: своя, на GDI.
+   *
+   * Раньше здесь был `EyeDropper` браузера, но в WebView2 он не умеет
+   * показывать свою панель и отказывает молча: кнопка выглядела как
+   * «ничего не произошло». Теперь цвет берёт ядро, а кнопка есть всегда.
+   */
+  const [picking, setPicking] = useState<'stroke' | 'fill' | null>(null);
+  const [live, setLive] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+
   const pick = async (what: 'stroke' | 'fill') => {
-    const Ctor = eyeDropper();
-    if (!Ctor) return;
+    setPicking(what);
+    setLive(null);
+    setFailure(null);
     try {
-      const { sRGBHex } = await new Ctor().open();
-      view.setMarkupStyle(what === 'stroke' ? { shapeStroke: sRGBHex } : { shapeFill: sRGBHex });
-    } catch {
-      // Отказ — это «Esc»: человек передумал, и менять нечего.
+      const color = await api.pickScreenColor();
+      if (color) {
+        view.setMarkupStyle(what === 'stroke' ? { shapeStroke: color } : { shapeFill: color });
+      }
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPicking(null);
+      setLive(null);
     }
   };
 
+  // Пока пипетка включена, показываем цвет под курсором: без подсказки
+  // человек выбирает пиксель вслепую.
+  useEffect(() => {
+    if (!picking) return undefined;
+    let alive = true;
+    const timer = window.setInterval(() => {
+      void api
+        .screenColorUnderCursor()
+        .then((color) => {
+          if (alive) setLive(color);
+        })
+        .catch(() => {});
+    }, 120);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [picking]);
+
   return (
-    <div className="flex shrink-0 flex-col items-center gap-0.5 border-r border-line px-2 pb-0.5">
+    <div className="relative flex shrink-0 flex-col items-center gap-0.5 border-r border-line px-2 pb-0.5">
       <div className="flex h-[52px] items-center gap-2">
         <Swatches
           colors={INK_COLORS}
@@ -432,20 +455,34 @@ function ShapeStyle() {
                     className="h-5 w-7 cursor-pointer rounded border border-line bg-base p-0"
                   />
                 </Tooltip>
-                {dropper && (
-                  <IconButton
-                    icon={<Pipette className="h-3.5 w-3.5" />}
-                    label={t('shell.ribbon.shape.eyedropper', { what: title })}
-                    size="sm"
-                    onClick={() => void pick(what)}
-                  />
-                )}
+                <IconButton
+                  icon={<Pipette className="h-3.5 w-3.5" />}
+                  label={t('shell.ribbon.shape.eyedropper', { what: title })}
+                  size="sm"
+                  onClick={() => void pick(what)}
+                />
               </div>
             );
           })}
         </div>
       </div>
       <span className="text-[9px] uppercase tracking-wider text-faint">{t('shell.ribbon.shape.groupTitle')}</span>
+      {picking && (
+        <div className="absolute right-0 top-full z-50 mt-1 flex items-center gap-2 rounded-lg border border-line bg-panel px-3 py-2 text-xs shadow-lg">
+          <span
+            aria-hidden
+            className="h-4 w-4 rounded border border-line-mid"
+            style={{ background: live ?? 'transparent' }}
+          />
+          <span className="font-mono text-secondary">{live ?? '—'}</span>
+          <span className="text-muted">{t('shell.ribbon.shape.picker.hint')}</span>
+        </div>
+      )}
+      {failure && (
+        <div className="absolute right-0 top-full z-50 mt-1 rounded-lg border border-line bg-panel px-3 py-2 text-xs text-danger-fg shadow-lg">
+          {t('shell.ribbon.shape.picker.failed', { reason: failure })}
+        </div>
+      )}
     </div>
   );
 }
@@ -545,6 +582,8 @@ export function Ribbon({
   const review = useReview();
   const { t } = useLang();
   const [tab, setTab] = useState<RibbonTab>('home');
+  // Окно поиска и замены: открывается кнопкой ленты и закрывается само.
+  const [findOpen, setFindOpen] = useState(false);
   // Ctrl+F1 сворачивает ленту до строки вкладок — как в Word.
   const [collapsed, setCollapsed] = useState(false);
   // В узком окне строка вкладок прокручивается, и выбранная вкладка может
@@ -858,6 +897,14 @@ export function Ribbon({
                 }}
               />
               <RibbonButton
+                icon={Replace}
+                label={t('shell.ribbon.button.findReplace')}
+                hint={t('shell.ribbon.button.findReplaceHint')}
+                tone="text-accent-soft-fg"
+                disabled={!hasDocument}
+                onClick={() => setFindOpen(true)}
+              />
+              <RibbonButton
                 icon={Images}
                 label={t('shell.ribbon.button.editImages')}
                 hint={t('shell.ribbon.button.editImagesHint')}
@@ -1046,6 +1093,7 @@ export function Ribbon({
           </Group>
         )}
       </div>
+      {findOpen && <FindReplaceDialog onClose={() => setFindOpen(false)} />}
     </header>
   );
 }

@@ -16,7 +16,7 @@
     "build:installer-art": "powershell -ExecutionPolicy Bypass -File ./scripts/make-installer-art.ps1",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "npm run build:installer-art && npm run build:shellext && npm run build:twain && tauri build"
+    "tauri:build": "npm run build:installer-art && npm run build:shellext && tauri build"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

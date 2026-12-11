@@ -72,6 +72,8 @@ import type {
   MarkupMark,
   LineEdit,
   LineEditReport,
+  TextReplace,
+  TextReplaceReport,
   ExtractReport,
   FilteredFrame,
   ImageExtraction,
@@ -126,6 +128,7 @@ import type {
   OcrEngineInfo,
   OcrOptions,
   OcrReport,
+  OcrRegionText,
   OfficeEngineId,
   OfficeEngineInfo,
   OpOutcome,
@@ -178,6 +181,7 @@ import type {
   TranslationResult,
   TranslatorStatus,
   LocalEngine,
+  ViewRect,
   WatermarkOptions,
 } from './types';
 
@@ -1000,6 +1004,17 @@ export const applyMarkup = (source: SourceRef, items: MarkupPayload[], output?: 
 export const removeMarkup = (source: SourceRef, marks: MarkupMark[], output?: string) =>
   call<number>('remove_markup', { source, marks, output });
 
+/**
+ * Взять цвет с экрана: ждёт щелчка по нужному пикселю.
+ *
+ * Своя пипетка на GDI, а не `EyeDropper` браузера: в WebView2 тот API не
+ * умеет показывать свою панель и отказывает молча.
+ */
+export const pickScreenColor = () => call<string | null>('pick_screen_color');
+
+/** Цвет под курсором прямо сейчас — для подсказки, пока пипетка включена. */
+export const screenColorUnderCursor = () => call<string | null>('screen_color_under_cursor');
+
 // ---------------------------------------------------------------------------
 // Редактор
 // ---------------------------------------------------------------------------
@@ -1040,6 +1055,10 @@ export const editorListLines = (source: SourceRef, page: number) =>
 export const editorReplaceLine = (source: SourceRef, edit: LineEdit, output?: string) =>
   call<LineEditReport>('editor_replace_line', { source, edit, output });
 
+/** Ищет текст в документе и меняет его: страница 0 — весь документ. */
+export const editorReplaceAllText = (source: SourceRef, request: TextReplace, output?: string) =>
+  call<TextReplaceReport>('editor_replace_all_text', { source, request, output });
+
 /** Абзацные рамки страницы: абзацы колонок, ячейки таблиц, строки плашек и отдельные строки. */
 export const editorListFrames = (source: SourceRef, page: number) =>
   call<PageFrames>('editor_list_frames', { source, page });
@@ -1051,6 +1070,17 @@ export const editorListFrames = (source: SourceRef, page: number) =>
  */
 export const editorCommitTextFrame = (source: SourceRef, edit: TextFrameEdit, output?: string) =>
   call<TextFrameReport>('editor_commit_text_frame', { source, edit, output });
+
+/**
+ * Распознаёт текст в рамке блока: шрифт блока прочесть нельзя, а картинка
+ * страницы читается всегда.
+ */
+export const editorRecognizeFrameText = (
+  source: SourceRef,
+  page: number,
+  rect: ViewRect,
+  options?: OcrOptions,
+) => call<OcrRegionText>('editor_recognize_frame_text', { source, page, rect, options });
 
 /** Модель разметки абзацев: лежит ли файл там, где его ждут. */
 export const layoutModelStatus = () => call<LayoutModelStatus>('layout_model_status');

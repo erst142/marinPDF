@@ -63,7 +63,10 @@
 ; При удалении класс снимает APP_UNASSOCIATE, и вместе с ним уходит этот
 ; ключ — своего макроса на удаление не нужно.
 !macro MARINPDF_PDF_ICON_INSTALL
-  WriteRegStr SHCTX "Software\Classes\${MARINPDF_PDF_CLASS}\DefaultIcon" "" "$INSTDIR\resources\pdf-document.ico"
+  ; Значение — §путь§,индекс: так его ждёт оболочка. Без кавычек путь с
+  ; пробелами (например §C:\Program Files\marinPDF§) не разбирается, и
+  ; Проводник рисует пустой лист.
+  WriteRegStr SHCTX "Software\Classes\${MARINPDF_PDF_CLASS}\DefaultIcon" "" '"$INSTDIR\resources\pdf-document.ico",0'
 !macroend
 
 ; Сообщаем оболочке, что ассоциации изменились.
@@ -159,8 +162,26 @@
   ${If} $MP_DEFAULTPDF = 1
     WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
     WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\supportedtypes" ".pdf" ""
+    ; Свой значок у ProgID приложения. Когда Windows выбирает marinPDF
+    ; программой по умолчанию, она пишет в UserChoice именно этот ProgID,
+    ; и оболочка берёт значок оттуда. Без этого ключа Проводник рисует
+    ; пустой лист — свой документный значок до этого был виден только
+    ; пока UserChoice указывал на класс §PDF Document§.
+    WriteRegStr HKCU "Software\Classes\Applications\${MAINBINARYNAME}.exe\DefaultIcon" "" '"$INSTDIR\resources\pdf-document.ico",0'
     WriteRegStr HKCU "Software\RegisteredApplications" "${PRODUCTNAME}" "Software\Classes\Applications\${MAINBINARYNAME}.exe"
   ${EndIf}
+!macroend
+
+; Кэш значков оболочки.
+;
+; Проводник держит значки в своём кэше, и после смены ассоциации показывает
+; прежний. §SHCNE_ASSOCCHANGED§ говорит оболочке, что ассоциации изменились,
+; но кэш значков он не чистит. §ie4uinit§ — штатная утилита Windows: §-show§
+; перерисовывает значки, §-ClearIconCache§ чистит кэш. Без неё новый значок
+; появлялся бы только после перезапуска Проводника.
+!macro MARINPDF_ICON_CACHE_REFRESH
+  nsExec::ExecToLog '"$SYSDIR\ie4uinit.exe" -show'
+  nsExec::ExecToLog '"$SYSDIR\ie4uinit.exe" -ClearIconCache'
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
@@ -169,6 +190,7 @@
   !insertmacro MARINPDF_DEFAULTPDF_REGISTER
   !insertmacro MARINPDF_PDF_ICON_INSTALL
   !insertmacro MARINPDF_ASSOC_REFRESH
+  !insertmacro MARINPDF_ICON_CACHE_REFRESH
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

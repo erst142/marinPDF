@@ -296,7 +296,7 @@ fn classify_column(values: &[String]) -> ColumnKind {
 /// Определяем её по габаритам, а не по содержимому пути: разделители в PDF
 /// рисуют и линией, и узким закрашенным прямоугольником, и краем таблицы с
 /// заливкой. Габариты одинаково хорошо ловят все три случая.
-fn find_rulings(page: &PdfPage, area: Rect) -> (Vec<f32>, Vec<f32>) {
+pub fn find_rulings(page: &PdfPage, area: Rect) -> (Vec<f32>, Vec<f32>) {
     let mut verticals: Vec<f32> = Vec::new();
     let mut horizontals: Vec<f32> = Vec::new();
 

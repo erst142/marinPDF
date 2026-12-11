@@ -221,6 +221,9 @@ const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
 function initialSpans(frame: TextFrameInfo | null): InlineSpan[] {
   if (!frame) return [];
+  // Шрифт блока не прочесть: в прогонах вместо букв стоит знак замены. Показывать
+  // его нельзя — человек увидит мусор и примет за текст документа.
+  if (!frame.editable) return [];
   return mergeSpans(
     frame.spans.map((span) => ({
       ...span,
@@ -230,18 +233,50 @@ function initialSpans(frame: TextFrameInfo | null): InlineSpan[] {
   );
 }
 
-function initialTyping(frame: TextFrameInfo | null, style: TextStyle): InlineSpan {
-  const first = initialSpans(frame)[0];
-  if (first) return { ...first, text: '' };
+/**
+ * Оформление рамки: первый её прогон.
+ *
+ * У блока с непрочитанным шрифтом прогонов с текстом нет, но ссылка на
+ * исходный шрифт страницы в них осталась — по ней ядро подберёт похожий
+ * системный шрифт и подгонит ширину набора.
+ */
+function frameStyle(frame: TextFrameInfo | null): InlineSpan | null {
+  if (!frame) return null;
+  const first = frame.spans[0];
+  if (first) {
+    return {
+      ...first,
+      text: '',
+      size: first.size > 0 ? first.size : frame.fontSize,
+      color: first.color || frame.color,
+    };
+  }
   return {
     text: '',
-    font: frame ? frame.fontFamily : fontName(style.font, style.bold, style.italic),
-    size: frame ? frame.fontSize : style.size,
-    bold: frame ? /bold/i.test(frame.fontFamily) : style.bold,
-    italic: frame ? /italic/i.test(frame.fontFamily) : style.italic,
+    font: frame.fontFamily,
+    size: frame.fontSize,
+    bold: /bold/i.test(frame.fontFamily),
+    italic: /italic/i.test(frame.fontFamily),
     superscript: false,
     subscript: false,
-    color: frame ? frame.color : style.color,
+    color: frame.color,
+    rise: 0,
+    underline: false,
+  };
+}
+
+function initialTyping(frame: TextFrameInfo | null, style: TextStyle): InlineSpan {
+  const first = frameStyle(frame);
+  if (first) return first;
+  return {
+    text: '',
+    font: fontName(style.font, style.bold, style.italic),
+    size: style.size,
+    bold: style.bold,
+    italic: style.italic,
+    superscript: false,
+    subscript: false,
+    color: style.color,
     rise: 0,
     underline: false,
   };
@@ -610,6 +645,11 @@ export interface TextFrameEditorProps {
   pageSize: { width: number; height: number };
   /** Оформление новой рамки. */
   initialStyle: TextStyle;
+  /**
+   * Текст, с которым открывают рамку: распознанный по картинке страницы.
+   * `undefined` — рамка открывается своим текстом.
+   */
+  initialText?: string;
   onCommit: (edit: TextFrameEdit) => void;
   onCancel: () => void;
 }
@@ -625,6 +665,7 @@ export function TextFrameEditor({
   neighbors,
   pageSize,
   initialStyle,
+  initialText,
   onCommit,
   onCancel,
 }: TextFrameEditorProps) {
@@ -641,7 +682,13 @@ export function TextFrameEditor({
   const turned = angle === 90 || angle === 270;
   const rtl = frame?.rtl ?? false;
 
-  const [spans, setSpans] = useState<InlineSpan[]>(() => initialSpans(frame));
+  const [spans, setSpans] = useState<InlineSpan[]>(() => {
+    // Распознанный текст ложится в оформление рамки: тот же шрифт, кегль и
+    // цвет, какие были у блока.
+    if (initialText === undefined) return initialSpans(frame);
+    const seed = frameStyle(frame) ?? initialTyping(frame, initialStyle);
+    return initialText ? [{ ...seed, text: initialText }] : [];
+  });
   const [typing, setTyping] = useState<InlineSpan>(() => initialTyping(frame, initialStyle));
   const [rect, setRect] = useState<ViewRect>(startRect);
   const [align, setAlign] = useState<TextAlign>(frame?.alignment ?? 'left');

@@ -40,6 +40,7 @@ import {
   Replace,
   RotateCcw,
   RotateCw,
+  ScanText,
   RulerDimensionLine,
   Scaling,
   Trash2,
@@ -232,6 +233,13 @@ export function EditorLayer({
     mode: 'border' | 'text';
     caret: { x: number; y: number } | null;
   } | null>(null);
+  /**
+   * Распознанный текст блока: с ним открывают редактор. `null` — рамка
+   * открывается своим текстом.
+   */
+  const [seed, setSeed] = useState<{ id: string; text: string } | null>(null);
+  /** Рамка, которую сейчас распознают: второй раз по ней не кликнуть. */
+  const [recognizing, setRecognizing] = useState<string | null>(null);
   // Alt держит режим «Строка» временно: пока он зажат, подсвечиваются и
   // открываются отдельные строки, а не абзацы.
   const [alt, setAlt] = useState(false);
@@ -346,6 +354,7 @@ export function EditorLayer({
       rect.bottom - event.clientY,
     );
     const border = edge <= 4;
+    setSeed(null);
     setActive({
       id: frame.id,
       mode: border ? 'border' : 'text',
@@ -381,23 +390,105 @@ export function EditorLayer({
         detail: t('editor.text.overflow.detail'),
       });
     }
+    // Подмена шрифта видна сразу: иначе человек правит текст и не знает,
+    // что часть абзаца набрана чужим шрифтом и лежит чуть иначе.
+    if (done?.fontUnreadable) {
+      // Шрифт блока не читается: весь текст набран системным шрифтом. Это не
+      // «часть текста», поэтому и сообщение другое.
+      notify({
+        kind: 'info',
+        title: t('editor.text.blockFontUnreadable.title'),
+        detail: t('editor.text.blockFontUnreadable.detail'),
+      });
+    } else if (done && done.replacedSpans > 0) {
+      const letters = done.missingGlyphs.join(' ');
+      notify({
+        kind: 'info',
+        title: t('editor.text.fontSwapped.title'),
+        detail: letters
+          ? t('editor.text.fontSwapped.detail', { letters })
+          : t('editor.text.fontSwapped.detailNoLetters'),
+      });
+    }
+  };
+
+  /**
+   * Распознаёт текст блока по картинке страницы: шрифт блока прочесть нельзя,
+   * а нарисованные буквы читаются всегда.
+   */
+  const recognizeFrame = async (frame: TextFrameInfo) => {
+    const number = pageFrames?.page ?? page;
+    setRecognizing(frame.id);
+    try {
+      const found = await api.editorRecognizeFrameText(source(), number, frame.bbox);
+      if (!found.text.trim()) {
+        notify({
+          kind: 'info',
+          title: t('editor.text.recognize.empty.title'),
+          detail: t('editor.text.recognize.empty.detail'),
+        });
+        return;
+      }
+      setSeed({ id: frame.id, text: found.text });
+      setActive({ id: frame.id, mode: 'text', caret: null });
+      notify({
+        kind: 'success',
+        title: t('editor.text.recognize.done.title'),
+        detail: t('editor.text.recognize.done.detail', { words: found.words }),
+      });
+    } catch (error) {
+      notify({
+        kind: 'error',
+        title: t('editor.text.recognize.failed.title'),
+        detail: error instanceof api.CoreFailure ? error.message : String(error),
+      });
+    } finally {
+      setRecognizing(null);
+    }
   };
 
   const frameMenu = (event: React.MouseEvent, frame: TextFrameInfo) => {
     event.preventDefault();
     event.stopPropagation();
     const number = pageFrames?.page ?? page;
+    // Блок с непрочитанным шрифтом правят иначе: его переписывают или
+    // распознают по картинке страницы.
+    const main: MenuAction[] = frame.editable
+      ? [
+          {
+            id: 'edit',
+            label: t('editor.text.edit'),
+            icon: Pencil,
+            hint: t('editor.text.menu.click'),
+            onSelect: () => {
+              setSeed(null);
+              setActive({ id: frame.id, mode: 'text', caret: null });
+            },
+          },
+        ]
+      : [
+          {
+            id: 'recognize',
+            label: t('editor.text.menu.recognize'),
+            icon: ScanText,
+            hint: t('editor.text.menu.recognizeHint'),
+            disabled: recognizing === frame.id,
+            onSelect: () => void recognizeFrame(frame),
+          },
+          {
+            id: 'rewrite',
+            label: t('editor.text.menu.rewrite'),
+            icon: Pencil,
+            onSelect: () => {
+              setSeed(null);
+              setActive({ id: frame.id, mode: 'text', caret: null });
+            },
+          },
+        ];
     setMenu({
       position: { x: event.clientX, y: event.clientY },
       actions: [
-        {
-          id: 'edit',
-          label: t('editor.text.edit'),
-          icon: Pencil,
-          hint: t('editor.text.menu.click'),
-          disabled: !frame.editable,
-          onSelect: () => setActive({ id: frame.id, mode: 'text', caret: null }),
-        },
+        ...main,
         {
           id: 'copy',
           label: t('editor.text.menu.copy'),
@@ -866,6 +957,7 @@ export function EditorLayer({
           page={pageFrames?.page ?? page}
           frame={activeFrame}
           rect={activeFrame.bbox}
+          initialText={seed?.id === activeFrame.id ? seed.text : undefined}
           startMode={active.mode}
           caretAt={active.caret}
           neighbors={neighbors}

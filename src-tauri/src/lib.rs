@@ -45,6 +45,7 @@ pub mod pdfdoc;
 pub mod pdfload;
 pub mod pdfium_engine;
 pub mod pdfstream;
+pub mod picker;
 pub mod ppocr;
 pub mod print;
 pub mod scan;
@@ -462,6 +463,8 @@ pub fn run() {
             commands::apply_markup,
             commands::remove_markup,
             commands::system_fonts,
+            commands::pick_screen_color,
+            commands::screen_color_under_cursor,
             // --- редактор ---
             commands::editor_list_images,
             commands::editor_replace_image,
@@ -473,8 +476,10 @@ pub fn run() {
             commands::editor_replace_text,
             commands::editor_list_lines,
             commands::editor_replace_line,
+            commands::editor_replace_all_text,
             commands::editor_list_frames,
             commands::editor_commit_text_frame,
+            commands::editor_recognize_frame_text,
             commands::layout_model_status,
             commands::editor_insert_image,
             commands::editor_remove_image,

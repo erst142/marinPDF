@@ -2,7 +2,7 @@
 name = "marinpdf"
 # Версия бинарника — как в `tauri.conf.json`: иначе сборка называет себя
 # одним номером, а приложение — другим.
-version = "0.1.3"
+version = "0.1.4"
 description = "marinPDF — локальный офлайн-комбайн для работы с PDF"
 authors = ["marinPDF"]
 # Лицензия проекта — Apache-2.0: с явным патентным явлением и требованием
@@ -290,6 +290,8 @@ windows = { version = "0.62", features = [
     # и требует своего цикла сообщений.
     "Win32_System_Memory",
     "Win32_UI_WindowsAndMessaging",
+    # Пипетка: Esc отменяет выбор цвета (GetAsyncKeyState).
+    "Win32_UI_Input_KeyboardAndMouse",
     # `CreateFileMappingW` объявлена только вместе с атрибутами безопасности:
     # растр от посредника TWAIN приходит через секцию общей памяти.
     "Win32_Security",

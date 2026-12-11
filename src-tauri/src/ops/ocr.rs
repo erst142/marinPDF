@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 use crate::ops::info;
-use crate::ops::{OpOutcome, SourceRef, Timer};
+use crate::ops::{BoxRect, OpOutcome, SourceRef, Timer};
 use crate::pdfdoc;
 use crate::scan::geometry;
 use crate::textfont::{FontFamily, TextFont, Writing};
@@ -535,6 +535,53 @@ fn words_to_text(words: &[OcrWord]) -> String {
         out.push_str(&word.text);
     }
     out
+}
+
+/// Текст, распознанный в прямоугольнике страницы.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegionText {
+    /// Текст с переводами строк: так его собрали слова движка.
+    pub text: String,
+    /// Сколько слов распознано.
+    pub words: u32,
+    /// Движок, который распознавал: `windows` или `ppocr`.
+    pub engine: String,
+    /// Язык, на котором работал движок.
+    pub language: Option<String>,
+    /// Средняя уверенность слов, 0…1. Пусто — движок её не сообщает.
+    pub confidence: Option<f32>,
+}
+
+/// Распознаёт текст в прямоугольнике страницы.
+///
+/// Прямоугольник — в координатах интерфейса: пункты от левого верхнего угла
+/// видимого листа. Так его отдаёт рамка блока, и пересчитывать ничего не нужно.
+///
+/// Нужен там, где шрифт блока прочесть нельзя: буквы на странице нарисованы
+/// по-настоящему, и картинка читается всегда.
+pub fn recognize_region(
+    path: &Path,
+    password: Option<&str>,
+    page: u32,
+    region: BoxRect,
+    options: &OcrOptions,
+) -> AppResult<RegionText> {
+    let engine = resolve_engine(options)?;
+    let (image, _dpi) =
+        info::render_page_region(path, password, page, region, Some(options.dpi))?;
+    // Вырезанный блок не выправляем: он и так стоит ровно, а движок выбрал бы
+    // угол по случайной черте и увёл бы весь текст.
+    let mut options = options.clone();
+    options.deskew = false;
+    let words = recognize_page(&image, &options, engine)?;
+    Ok(RegionText {
+        text: words_to_text(&words),
+        words: words.len() as u32,
+        engine: engine.to_string(),
+        language: report_language(&options, engine),
+        confidence: mean_confidence(&words),
+    })
 }
 
 // ---------------------------------------------------------------------------

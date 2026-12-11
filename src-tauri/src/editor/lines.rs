@@ -172,6 +172,44 @@ pub struct LineEdit {
     pub style: Option<LineStyle>,
 }
 
+/// Поиск и замена текста: что искать и на что менять.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextReplace {
+    /// Страница: 0 — весь документ.
+    pub page: u32,
+    /// Что искать.
+    pub find: String,
+    /// На что менять.
+    pub replace: String,
+    /// Учитывать регистр.
+    #[serde(default)]
+    pub case_sensitive: bool,
+    /// Заменять все совпадения в строке, а не только первое.
+    #[serde(default = "default_true")]
+    pub all: bool,
+}
+
+/// Итог поиска и замены.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextReplaceReport {
+    pub outcome: OpOutcome,
+    /// Сколько совпадений нашлось.
+    pub found: u32,
+    /// Сколько совпадений заменено.
+    pub replaced: u32,
+    /// Сколько совпадений осталось: строку не удалось переписать.
+    pub skipped: u32,
+    /// Страницы, где нашлись совпадения.
+    pub pages: Vec<u32>,
+}
+
+/// Замена по умолчанию — по всем совпадениям.
+fn default_true() -> bool {
+    true
+}
+
 /// Оформление, которое получает строка целиком.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1706,6 +1744,146 @@ pub fn list(source: &SourceRef, page: u32) -> AppResult<PageLines> {
     page_lines(&doc, page_id, page)
 }
 
+/// Ищет текст на странице и меняет его.
+///
+/// Замена идёт по строкам: строка переписывается целиком, шрифт документа и
+/// разрядка сохраняются, а остальные строки страницы не трогаются.
+///
+/// Возвращает: сколько совпадений нашлось, сколько заменено и сколько
+/// осталось (строку не удалось переписать).
+pub fn replace_matches(
+    doc: &mut Document,
+    page_id: ObjectId,
+    page: u32,
+    request: &TextReplace,
+) -> AppResult<(u32, u32, u32)> {
+    let lines = page_lines(doc, page_id, page)?;
+    let mut found = 0u32;
+    let mut replaced = 0u32;
+    let mut skipped = 0u32;
+    for line in lines.lines {
+        let (count, text) = replace_in_line(
+            &line.text,
+            &request.find,
+            &request.replace,
+            request.case_sensitive,
+            request.all,
+        );
+        if count == 0 {
+            continue;
+        }
+        found += count;
+        // Строку, которую переписать нельзя, считаем пропущенной: сказать об
+        // этом честнее, чем оставить старый текст и промолчать.
+        if !line.editable {
+            skipped += count;
+            continue;
+        }
+        let edit = LineEdit {
+            page,
+            line: line.index,
+            expected: line.text.clone(),
+            text,
+            font_family: None,
+            style: None,
+        };
+        match replace_line(doc, page_id, &edit) {
+            Ok(_) => replaced += count,
+            Err(_) => skipped += count,
+        }
+    }
+    Ok((found, replaced, skipped))
+}
+
+/// Совпадения строки с искомым текстом: сколько их и какой текст получится.
+///
+/// Сравнение идёт по знакам, а не по подстроке: смена регистра меняет длину
+/// строки («İ» — «i» с чёрточкой), и индексы совпадений после этого поехали бы.
+fn replace_in_line(
+    text: &str,
+    find: &str,
+    replace: &str,
+    case_sensitive: bool,
+    all: bool,
+) -> (u32, String) {
+    let hay: Vec<char> = text.chars().collect();
+    let needle: Vec<char> = find.chars().collect();
+    if needle.is_empty() || hay.len() < needle.len() {
+        return (0, text.to_string());
+    }
+    let same = |a: char, b: char| {
+        if case_sensitive {
+            a == b
+        } else {
+            a.to_lowercase().eq(b.to_lowercase())
+        }
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0usize;
+    let mut count = 0u32;
+    while at + needle.len() <= hay.len() {
+        if (0..needle.len()).all(|i| same(hay[at + i], needle[i])) {
+            count += 1;
+            out.push_str(replace);
+            at += needle.len();
+            if !all {
+                // Первое совпадение заменили — остальное оставляем как есть.
+                out.extend(hay[at..].iter());
+                at = hay.len();
+                break;
+            }
+        } else {
+            out.push(hay[at]);
+            at += 1;
+        }
+    }
+    out.extend(hay[at..].iter());
+    (count, out)
+}
+
+/// Ищет текст в документе и меняет его.
+///
+/// Страница 0 — весь документ. Документ читается и пишется один раз: замена
+/// каждой строки отдельно открывала бы файл заново.
+pub fn replace_all(source: &SourceRef, request: &TextReplace, output: &Path) -> AppResult<TextReplaceReport> {
+    let timer = Timer::start();
+    let mut doc = pdfdoc::load(&source.as_path(), source.password())?;
+    let total = pdfdoc::page_count(&doc);
+    let pages: Vec<u32> = if request.page == 0 {
+        (1..=total).collect()
+    } else {
+        vec![request.page]
+    };
+    let mut found = 0u32;
+    let mut replaced = 0u32;
+    let mut skipped = 0u32;
+    let mut hits: Vec<u32> = Vec::new();
+    for page in pages {
+        let page_id = super::page_id(&doc, page)?;
+        let (page_found, page_replaced, page_skipped) = replace_matches(&mut doc, page_id, page, request)?;
+        if page_found > 0 {
+            hits.push(page);
+        }
+        found += page_found;
+        replaced += page_replaced;
+        skipped += page_skipped;
+    }
+    pdfdoc::save(&mut doc, output)?;
+    let mut outcome = OpOutcome::single(output, total, timer.ms());
+    if skipped > 0 {
+        outcome = outcome.note(format!(
+            "Часть совпадений не заменена — строку переписать не удалось: {skipped}"
+        ));
+    }
+    Ok(TextReplaceReport {
+        outcome,
+        found,
+        replaced,
+        skipped,
+        pages: hits,
+    })
+}
+
 pub fn replace(source: &SourceRef, edit: &LineEdit, output: &Path) -> AppResult<LineEditReport> {
     let timer = Timer::start();
     let mut doc = pdfdoc::load(&source.as_path(), source.password())?;
@@ -2018,5 +2196,79 @@ mod tests {
         assert_eq!(after.lines[0].text, replacement);
         let moved = after.lines[0].rect.left + after.lines[0].rect.width;
         assert!((moved - right).abs() < 1.0, "правый край {moved} против {right}");
+    }
+
+    /// Запрос поиска и замены — как его присылает интерфейс.
+    fn request(find: &str, replace: &str, all: bool) -> TextReplace {
+        TextReplace {
+            page: 1,
+            find: find.into(),
+            replace: replace.into(),
+            case_sensitive: false,
+            all,
+        }
+    }
+
+    /// Найденный текст меняется в строке, а строка переписывается целиком.
+    #[test]
+    fn a_found_text_is_replaced_in_the_line() {
+        let (mut doc, page) = document(
+            b"BT /F1 12 Tf 72 700 Td (Hello old world) Tj 0 -14 Td (Second line) Tj ET",
+        );
+        let (found, replaced, skipped) =
+            replace_matches(&mut doc, page, 1, &request("old", "new", true)).unwrap();
+        assert_eq!(found, 1, "совпадений найдено");
+        assert_eq!(replaced, 1, "совпадений заменено");
+        assert_eq!(skipped, 0, "пропущено");
+        let after = texts(&doc, page);
+        assert!(
+            after.iter().any(|line| line.contains("Hello new world")),
+            "строки после замены: {after:?}"
+        );
+        assert!(
+            after.iter().any(|line| line.contains("Second line")),
+            "соседняя строка пропала: {after:?}"
+        );
+    }
+
+    /// Регистр не учитывается, и меняются все совпадения в строке.
+    #[test]
+    fn every_match_in_a_line_is_replaced() {
+        let (mut doc, page) = document(b"BT /F1 12 Tf 72 700 Td (Old and old and OLD) Tj ET");
+        let (found, replaced, _) =
+            replace_matches(&mut doc, page, 1, &request("old", "new", true)).unwrap();
+        assert_eq!(found, 3, "совпадений найдено");
+        assert_eq!(replaced, 3, "совпадений заменено");
+        let after = texts(&doc, page);
+        assert!(
+            after.iter().any(|line| line.contains("new and new and new")),
+            "строки после замены: {after:?}"
+        );
+    }
+
+    /// Первое совпадение — и только оно, когда просят одно.
+    #[test]
+    fn only_the_first_match_is_replaced_when_asked() {
+        let (mut doc, page) = document(b"BT /F1 12 Tf 72 700 Td (Old and old) Tj ET");
+        let (found, replaced, _) =
+            replace_matches(&mut doc, page, 1, &request("old", "new", false)).unwrap();
+        assert_eq!(found, 1, "совпадений найдено");
+        assert_eq!(replaced, 1, "совпадений заменено");
+        let after = texts(&doc, page);
+        assert!(
+            after.iter().any(|line| line.contains("new and old")),
+            "строки после замены: {after:?}"
+        );
+    }
+
+    /// Пустая строка поиска ничего не находит: иначе «заменить всё» вычеркнуло
+    /// бы весь текст документа.
+    #[test]
+    fn an_empty_search_finds_nothing() {
+        let (mut doc, page) = document(b"BT /F1 12 Tf 72 700 Td (Hello) Tj ET");
+        let (found, replaced, _) = replace_matches(&mut doc, page, 1, &request("", "new", true)).unwrap();
+        assert_eq!(found, 0);
+        assert_eq!(replaced, 0);
+        assert_eq!(texts(&doc, page), ["Hello"]);
     }
 }

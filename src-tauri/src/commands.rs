@@ -29,7 +29,7 @@ use crate::ops::{
     notify, ocr, office, optimize, organize, privacy, progress, search, secure, shell_job, shellext, tables,
     terms, translate, OpOutcome, SourceRef,
 };
-use crate::{ai, editor, nmt, opening, p2p, pageproto, pdfium_engine, print, scan, share, util, wintheme};
+use crate::{ai, editor, nmt, opening, p2p, pageproto, pdfium_engine, picker, print, scan, share, util, wintheme};
 
 // ---------------------------------------------------------------------------
 // Общее состояние
@@ -1760,6 +1760,26 @@ pub async fn system_fonts() -> AppResult<Vec<crate::textfont::SystemFontFamily>>
 }
 
 // ---------------------------------------------------------------------------
+// Пипетка
+// ---------------------------------------------------------------------------
+
+/// Взять цвет с экрана: ждёт щелчка по нужному пикселю.
+///
+/// Отдаёт `#rrggbb`, если человек выбрал цвет, и `None`, если отменил выбор
+/// клавишей `Esc`. Своя пипетка, а не `EyeDropper` браузера: в WebView2 тот
+/// API не умеет показывать свою панель (см. `picker`).
+#[tauri::command]
+pub async fn pick_screen_color() -> AppResult<Option<String>> {
+    blocking(|| picker::pick().map_err(AppError::msg)).await
+}
+
+/// Цвет под курсором прямо сейчас — для подсказки, пока пипетка включена.
+#[tauri::command]
+pub async fn screen_color_under_cursor() -> AppResult<Option<String>> {
+    blocking(|| Ok(picker::color_under_cursor())).await
+}
+
+// ---------------------------------------------------------------------------
 // Редактор
 // ---------------------------------------------------------------------------
 
@@ -1856,11 +1876,53 @@ pub async fn editor_replace_line(
     .await
 }
 
+/// Ищет текст в документе и меняет его: страница 0 — весь документ.
+///
+/// Замена идёт по строкам: шрифт документа, разрядка и разбивка на строки
+/// сохраняются, меняется только сам текст.
+#[tauri::command]
+pub async fn editor_replace_all_text(
+    source: SourceRef,
+    request: editor::lines::TextReplace,
+    output: Option<String>,
+) -> AppResult<editor::lines::TextReplaceReport> {
+    blocking(move || {
+        let target = output_for(&output, &source.as_path(), "текст", "pdf")?;
+        editor::lines::replace_all(&source, &request, &target)
+    })
+    .await
+}
+
 /// Абзацные рамки страницы: абзацы колонок, ячейки таблиц, строки плашек и
 /// отдельные строки — с границами колонок, выравниванием и оформлением.
 #[tauri::command]
 pub async fn editor_list_frames(source: SourceRef, page: u32) -> AppResult<crate::ops::layout::PageFrames> {
     blocking(move || editor::lines::list_frames(&source, page)).await
+}
+
+/// Распознаёт текст в рамке блока: шрифт блока прочесть нельзя, а картинка
+/// страницы читается всегда.
+///
+/// Прямоугольник — в координатах интерфейса: пункты от левого верхнего угла
+/// видимого листа.
+#[tauri::command]
+pub async fn editor_recognize_frame_text(
+    source: SourceRef,
+    page: u32,
+    rect: crate::editor::ViewRect,
+    options: Option<ocr::OcrOptions>,
+) -> AppResult<ocr::RegionText> {
+    let region = crate::ops::BoxRect {
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+    };
+    let options = options.unwrap_or_default();
+    blocking(move || {
+        ocr::recognize_region(&source.as_path(), source.password(), page, region, &options)
+    })
+    .await
 }
 
 /// Модель разметки абзацев: лежит ли файл там, где его ждут.

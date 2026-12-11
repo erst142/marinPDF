@@ -100,16 +100,53 @@ export function fontName(family: string, bold: boolean, italic: boolean): string
   return flags.length > 0 ? [family, ...flags].join('|') : `${family}|`;
 }
 
-/** Экранная гарнитура по имени, которое ушло бы в ядро. */
+/**
+ * Экранная гарнитура по имени, которое ушло бы в ядро.
+ *
+ * Имя бывает трёх видов:
+ *
+ *  — обобщённая гарнитура: `sans`, `serif`, `mono` (с признаками:
+ *    `serif-bold-italic`);
+ *  — установленная с чертой: `Times New Roman|bold` — так её передаёт ядро;
+ *  — установленная без черты: `Times New Roman` — так её называет список
+ *    установленных шрифтов.
+ *
+ * Третий вид раньше уходил в обобщённую рубленую: рамка редактора показывала
+ * текст Arial вместо шрифта документа, и при первом же щелчке по тексту тот
+ * менял начертание и apparent-кегль. Теперь имя установленной гарнитуры
+ * используется как есть.
+ */
 export function fontCss(name: string | undefined | null): string {
   const key = (name ?? 'sans').trim();
   if (key.includes('|')) {
-    const family = key.split('|')[0].trim().replace(/'/g, '');
-    // Запасная гарнитура — на случай, если шрифт открыли на машине без него.
-    return `'${family}', Arial, sans-serif`;
+    const family = key.split('|')[0].trim();
+    return `'${family.replace(/'/g, '')}', ${fallbackCss(family)}`;
   }
-  const found = GENERIC_FONTS.find((item) => key.startsWith(item.id));
-  return (found ?? GENERIC_FONTS[0]).css;
+  const found = GENERIC_FONTS.find((item) => key === item.id || key.startsWith(`${item.id}-`));
+  if (found) return found.css;
+  // Имя установленной гарнитуры — как есть: «Times New Roman» это «Times New
+  // Roman», а не обобщённая рубленая.
+  return `'${key.replace(/'/g, '')}', ${fallbackCss(key)}`;
+}
+
+/**
+ * Запасная гарнитура для установленной, которой на машине нет.
+ *
+ * Класс берётся по имени: Times без Times New Roman должен остаться засечным,
+ * а не стать рубленым.
+ */
+function fallbackCss(name: string): string {
+  const lower = name.toLowerCase();
+  if (/courier|mono|consol|nimbusmon|cousine/.test(lower)) {
+    return "Consolas, 'Cascadia Mono', monospace";
+  }
+  if (
+    /times|serif|roman|georgia|garamond|minion|cambria|nimbusrom|termes|tinos/.test(lower) &&
+    !/sans/.test(lower)
+  ) {
+    return 'Georgia, serif';
+  }
+  return "Arial, 'Segoe UI', sans-serif";
 }
 
 /** Жирный и курсив в имени — для экранного показа заметки. */

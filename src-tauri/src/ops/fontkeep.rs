@@ -108,6 +108,14 @@ impl OriginalFont {
         !text.is_empty() && text.chars().all(|ch| self.code_of(ch).is_some())
     }
 
+    /// Есть ли в шрифте код для символа.
+    ///
+    /// Отдельный метод — чтобы проверять символы по одному, не собирая строку
+    /// ради каждой буквы.
+    pub fn has_char(&self, ch: char) -> bool {
+        self.code_of(ch).is_some()
+    }
+
     /// Байты показа для текста: исходные коды (у Type0 — двухбайтовые).
     pub fn encode(&self, text: &str) -> Option<Vec<u8>> {
         let mut out = Vec::with_capacity(text.len());
