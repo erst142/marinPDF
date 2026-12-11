@@ -731,9 +731,13 @@ Section Install
   ;
   ; Путь к DLL — каталог, где лежит собранная программа, и скобки здесь
   ; одинарные: в двойных шаблон Tauri выжигает имя в пустоту, и NSIS ищет
-  ; файл по пустому пути — молча, потому что /nonfatal.
+  ; файл по пустому пути.
+  ;
+  ; Без ключа `/nonfatal`: провайдер нужен программе, и установщик без него
+  ; бесполезен. Пусть сборка установщика падает, когда файла нет, — так
+  ; вместо молчаливого брака.
   ${GetParent} "${MAINBINARYSRCPATH}" $MPBinDir
-  File /nonfatal "$MPBinDir\DirectML.dll"
+  File "$MPBinDir\DirectML.dll"
 
   !insertmacro MARINPDF_STAGE "$(mpStageRegister)"
 
