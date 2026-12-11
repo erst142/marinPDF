@@ -1,0 +1,261 @@
+# Релизная сборка marinPDF для Windows.
+#
+# Сборка идёт на раннере GitHub Actions: артефакты получаются те же, что отдал
+# бы `npm run tauri:build` на машине сборки, а повторяемость выше.
+#
+# Запуск: push тега `v*` (например `v0.1.3`) — сборка и публикация релиза.
+# Ручной запуск (workflow_dispatch) собирает то же самое, но релиз не создаёт:
+# так проверяют сборку до тега.
+name: Релиз
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+# Релиз создаёт сам workflow, поэтому токену нужен доступ к содержимому.
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  build:
+    name: Сборка Windows
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Исходники
+        uses: actions/checkout@v4
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # 32-разрядная цель нужна посреднику TWAIN: старый диспетчер
+          # `TWAIN_32.DLL` существует только в 32-разрядном виде, и через
+          # него виден почти любой домашний сканер.
+          targets: i686-pc-windows-msvc
+
+      - name: Кэш cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            src-tauri/twain-worker -> target
+
+      - name: Зависимости фронтенда
+        run: npm ci
+
+      # Библиотека PDFium в репозитории не лежит (она привязана к версии
+      # биндингов), а сборщик Tauri требует её на месте.
+      - name: Библиотека PDFium
+        run: npm run setup:pdfium
+
+      - name: Графика установщика
+        run: npm run build:installer-art
+
+      - name: Расширение оболочки (пакет MSIX)
+        shell: pwsh
+        run: |
+          # `vswhom-sys` из цепочки Tauri — обёртка на C, ей нужен `cl.exe`,
+          # поэтому окружение MSVC подтягивается вручную, как на машине сборки.
+          . .\scripts\msvc-env.ps1
+          # Скрипт расширения собирает свой крейт с ключом `--offline`: кеш
+          # cargo должен быть прогрет заранее, на чистом раннере его нет.
+          $env:CARGO_TARGET_DIR = "$PWD\src-tauri\target"
+          cargo build --manifest-path src-tauri\shellext\Cargo.toml --release -j 4
+          npm run build:shellext
+
+      # Скрипт сам поднимает окружение MSVC x86 в дочернем процессе, поэтому
+      # в этом шаге окружение MSVC x64 не нужно — иначе разрядность смешается.
+      - name: Посредник TWAIN (x86)
+        run: npm run build:twain
+
+      # Сборку делим на две части: сначала программа, потом установщик.
+      # Между ними кладём рядом с программой провайдер DirectML: без него
+      # приложение не запустится — он в таблице импорта, а установщик берёт
+      # его отдельной командой `File`.
+      - name: Приложение
+        shell: pwsh
+        run: |
+          . .\scripts\msvc-env.ps1
+          npx tauri build --no-bundle
+
+      - name: Провайдер DirectML рядом с программой
+        shell: pwsh
+        run: |
+          $bin = 'src-tauri\target\release'
+          $dll = Join-Path $bin 'DirectML.dll'
+          # Что уже лежит рядом с программой: так видно, отработал ли крейт
+          # `ort` или провайдер пришлось доставать из кеша.
+          Get-ChildItem $bin -Filter '*.dll' -ErrorAction SilentlyContinue |
+              Select-Object Name, Length
+          # Кеш загрузок ONNX Runtime: крейт `ort` выкачивает сборку движка
+          # и провайдер DirectML в `%LOCALAPPDATA%\ort.pyke.io`.
+          $cache = Join-Path $env:LOCALAPPDATA 'ort.pyke.io'
+          $found = Get-ChildItem $cache -Recurse -Filter 'DirectML.dll' -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $found) { throw 'DirectML.dll не найден в кеше ONNX Runtime' }
+          # Копируем обычным файлом: крейт `ort` оставляет на этом месте
+          # симлинк на файл в кеше, а установщику нужен сам файл.
+          if (Test-Path $dll) { Remove-Item $dll -Force }
+          Copy-Item $found.FullName $dll -Force
+          Get-Item $dll | Select-Object Name, Length
+
+      - name: Установщик NSIS
+        shell: pwsh
+        run: |
+          . .\scripts\msvc-env.ps1
+          # Только NSIS: у проекта свой установщик, а сборка MSI требует WiX
+          # и в релиз не входит.
+          npx tauri build --bundles nsis
+
+      # Проверка состава установщика до публикации.
+      #
+      # Программа импортирует `DirectML.dll` — провайдер исполнения ONNX
+      # Runtime. Установщик кладёт её рядом с программой отдельной командой
+      # `File` — с ключом `/nonfatal`, то есть молча: файла нет, сборка
+      # проходит, а программа не запускается. Поэтому состав установщика
+      # проверяем здесь, а не после публикации.
+      - name: Проверка состава установщика
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem src-tauri\target\release\bundle\nsis\*.exe | Select-Object -First 1
+          if (-not $installer) { throw 'Установщик не собран' }
+          foreach ($need in 'marinpdf-shell.msix', 'marinpdf-shell.cer') {
+              $path = "src-tauri\resources\$need"
+              if (-not (Test-Path $path)) { throw "Нет $need" }
+          }
+          $sevenZip = @(
+              'C:\Program Files\7-Zip\7z.exe',
+              'C:\Program Files (x86)\7-Zip\7z.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($sevenZip) {
+              $list = & $sevenZip l $installer.FullName | Out-String
+              foreach ($need in 'marinpdf.exe', 'DirectML.dll') {
+                  if ($list -notmatch [regex]::Escape($need)) { throw "В установщике нет $need" }
+              }
+              Write-Host 'Состав установщика проверен распаковщиком.' -ForegroundColor Green
+          }
+          else {
+              # Распаковщика на образе нет: проверяем источник файлов.
+              foreach ($need in 'DirectML.dll') {
+                  $path = "src-tauri\target\release\$need"
+                  if (-not (Test-Path $path)) { throw "В каталоге сборки нет $need" }
+              }
+              Write-Host 'Состав проверен по каталогу сборки: распаковщика на образе нет.' -ForegroundColor Yellow
+          }
+
+      - name: Сбор артефактов
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          Get-ChildItem src-tauri\target\release\bundle\nsis\*.exe | Copy-Item -Destination artifacts
+          Copy-Item src-tauri\resources\marinpdf-shell.msix artifacts
+          Copy-Item src-tauri\resources\marinpdf-shell.cer artifacts
+          Get-ChildItem artifacts | Select-Object Name, Length
+
+      - name: Артефакты сборки
+        uses: actions/upload-artifact@v4
+        with:
+          name: marinpdf-windows
+          path: artifacts/*
+          if-no-files-found: error
+
+      - name: Опубликовать релиз
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = $env:TAG -replace '^v', ''
+          $notes = @"
+          ## marinPDF $version
+
+          Настольный комбайн для PDF и книг: чтение, правка, распознавание,
+          перевод и печать. Всё локально, без облака.
+
+          ### Файлы релиза
+
+          - **marinPDF_$version`_x64-setup.exe** — установщик для
+            Windows (x64): свой мастер со своими экранами, двуязычный.
+          - **marinpdf-shell.msix** — расширение оболочки: пункт контекстного
+            меню Проводника «Открыть в marinPDF». Пакет подписан
+            самоподписанным сертификатом `CN=marinPDF`; ставит его сама
+            программа при установке.
+          - **marinpdf-shell.cer** — публичная часть этого сертификата.
+            Программа добавляет её в «Доверенные корни» при первом запуске, и
+            Windows один раз спросит об этом.
+
+          ### Что умеет
+
+          - **Книги** — FB2, EPUB, MOBI/AZW/AZW3/PRC, комиксы
+            CBZ/CBR/CB7/CBT, DjVu. Каждая глава — как отдельный документ, с
+            оглавлением и поиском; постранично, без конвертации.
+          - **Организовать** — объединение и разделение файлов, перестановка
+            страниц миниатюрами, извлечение, удаление, поворот.
+          - **Оптимизация** — сжатие четырёх уровней, восстановление
+            повреждённой структуры, распознавание текста средствами Windows.
+          - **Перевод** — выделенного фрагмента или документа целиком, с
+            сохранением вёрстки; облачные службы по вашему ключу или
+            локальная модель без интернета.
+          - **Правка** — водяные знаки, нумерация страниц, обрезка полей,
+            комментарии, цензурирование, шифрование, анонимизация.
+          - **Данные** — извлечение таблиц в CSV и JSON, сравнение двух версий
+            документа, пакетная обработка папки.
+          - **Оцифровка** — сканирование через WIA и TWAIN, поиск границ листа,
+            выпрямление перспективы, сборка в PDF.
+
+          ### Установка
+
+          Установщик не подписан сертификатом издателя, поэтому Windows
+          SmartScreen может показать предупреждение. Продолжение выбирается
+          вручную: «Подробнее» → «Выполнить в любом случае».
+
+          Модели машинного обучения в поставку не входят: программа
+          показывает, где их скачать и какая у каждой лицензия.
+          "@
+          # Запись без метки порядка байтов: в Windows PowerShell `-Encoding utf8`
+          # метку добавляет, и в начале заметки релиза вылезал невидимый знак.
+          # Заметки версии: если рядом с кодом лежит docs/notes/<версия>.md,
+          # он дописывается к общему тексту. Так «Что нового» живёт в
+          # репозитории, а не в правке релиза на GitHub.
+          $extra = Join-Path $env:GITHUB_WORKSPACE "docs\notes\$($env:TAG).md"
+          if (Test-Path $extra) {
+              $notes = $notes + "`n`n" + (Get-Content $extra -Raw -Encoding UTF8)
+              Write-Host "Заметки версии: $extra"
+          }
+          [IO.File]::WriteAllText((Join-Path $env:GITHUB_WORKSPACE 'release-notes.md'), $notes, (New-Object Text.UTF8Encoding($false)))
+          $assets = @(Get-ChildItem artifacts -File | ForEach-Object { $_.FullName })
+          # Релиз мог быть опубликован раньше — например, тег приходит повторно
+          # после переписывания истории. Тогда второй раз не создаём, а правим
+          # существующий: заметки обновляем, недостающие файлы добавляем.
+          $have = @()
+          gh release view $env:TAG --json assets --jq '.assets[].name' 2>$null | ForEach-Object { $have += $_.Trim() }
+          if ($have.Count -gt 0) {
+              Write-Host 'Релиз уже опубликован — обновляем заметки.'
+              gh release edit $env:TAG --title "marinPDF $version" --notes-file release-notes.md
+              $missing = @($assets | Where-Object { $have -notcontains (Split-Path $_ -Leaf) })
+              if ($missing.Count -gt 0) {
+                  Write-Host "Добавляем недостающие файлы: $($missing.Count)"
+                  gh release upload $env:TAG $missing
+              }
+          }
+          else {
+              gh release create $env:TAG $assets --title "marinPDF $version" --notes-file release-notes.md
+          }
