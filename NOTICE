@@ -1,0 +1,84 @@
+marinPDF
+Copyright 2026 marinPDF
+
+This product includes software developed by third parties. The full inventory of
+third-party components, with the license of each one, is in
+licenses/THIRD_PARTY_LICENSES.md in the source distribution and in
+resources/licenses/ in the installed application.
+
+================================================================================
+1. Components shipped as part of the application
+================================================================================
+
+PDFium
+  Copyright 2014-2025 Benoit Blanchon
+  Copyright 2012 The Chromium Authors
+  License: BSD-3-Clause
+  Used as: pdfium.dll, the PDF rendering engine (rasterization, text layer
+  extraction, form parsing, printing). The library is loaded by absolute path.
+  License text: resources/pdfium-LICENSE.txt
+  PDFium itself is built from third-party libraries (Abseil, Highway, ICU,
+  HarfBuzz, FreeType, libjpeg-turbo, libpng, Little CMS, libopenjpeg,
+  simdutf, zlib, llvm-libc, dragonbox, fast_float, agg). Their license texts
+  are in resources/licenses/pdfium/.
+
+ONNX Runtime
+  Copyright (c) Microsoft Corporation
+  License: MIT
+  Used as: onnxruntime.dll, the inference engine for local translation and
+  recognition. The binary is downloaded at build time by the ort crate and
+  loaded by the import table of the executable.
+  License text: resources/licenses/onnxruntime-LICENSE.txt
+
+DirectML
+  Copyright (c) Microsoft Corporation
+  License: MIT
+  Used as: DirectML.dll, the DirectML execution provider of ONNX Runtime.
+  License text: resources/licenses/DirectML-LICENSE.txt
+
+Tauri
+  Copyright 2017-2024 The Tauri Programme within The Commons Conservancy
+  License: MIT OR Apache-2.0
+  Used as: the application shell (Rust framework and command line tool).
+  The NSIS installer template src-tauri/windows/installer.nsi and the
+  installer language files src-tauri/windows/languages/ are derived from the
+  Tauri templates and carry the same license; the changes made by this
+  project are described in the header of each file.
+
+================================================================================
+2. Components redistributed in the source tree
+================================================================================
+
+jbig2-codec (src-tauri/jbig2-codec)
+  Copyright (c) 2026 Eugene Barsky
+  License: MIT
+  Taken without changes from https://github.com/evb0110/evb-viewer
+  (commit 51d950ce68f9d23b4e012765dfdc66777c4e617f), native/jbig2-codec.
+  Part of src/symbol.rs is derived from jbig2enc
+  (Copyright 2006 Google Inc., Apache License 2.0).
+  License texts: src-tauri/jbig2-codec/LICENSE (MIT) and
+  src-tauri/jbig2-codec/LICENSE-APACHE (Apache-2.0).
+
+FX Translate
+  License: MPL-2.0
+  Used as: the translation engine of the built-in translator.
+  The sources are used without modifications; the license text is in
+  licenses/mpl-2.0.txt.
+
+================================================================================
+3. Models downloaded at run time by the user
+================================================================================
+
+The application does not distribute machine-learning models. It only shows
+where to download them; the files are fetched by the user from the Hugging
+Face hub into the user data directory and stay on the user's machine.
+
+The license of every model is listed in src-tauri/src/ai/catalog.json and is
+shown by the application itself next to the model.
+
+The Firefox Translations models (pisar/firefox-translations-models) are
+licensed under MPL-2.0.
+
+The NLLB-200-600M model is licensed under CC-BY-NC-4.0: non-commercial use
+only. It is marked as such in the catalogue, and the application points it
+out to the user.

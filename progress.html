@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>marinPDF</title>
+    <style>
+      /*
+        Окно прогресса: конвертация и объединение, запущенные из проводника.
+
+        Оформление — то же, что у загрузочного окна (`splash.html`): тот же
+        логотип, та же тёмная поверхность, тот же акцент. Человек видит
+        программу, а не чужое окно.
+
+        Отличие одно: здесь есть полоса хода работы и имя текущего файла.
+        Процентов нет — движок конвертации о ходе не рассказывает, — поэтому
+        полоса при нескольких файлах показывает счётчик, а при одном просто
+        бежит.
+      */
+      :root {
+        color-scheme: dark;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+
+      body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        padding: 20px;
+        overflow: hidden;
+        background: #141416;
+        color: #e9e9ee;
+        font-family: 'Segoe UI', system-ui, sans-serif;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      .mark {
+        width: 84px;
+        height: 84px;
+        border-radius: 20px;
+        animation: rise 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      .name {
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.1em;
+        color: #8b8b96;
+        animation: rise 420ms 60ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      .title {
+        margin-top: 4px;
+        font-size: 15px;
+        font-weight: 600;
+        text-align: center;
+        animation: rise 420ms 100ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      .bar {
+        width: 260px;
+        height: 4px;
+        margin-top: 6px;
+        overflow: hidden;
+        border-radius: 4px;
+        background: #26262c;
+        animation: rise 420ms 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      .bar i {
+        display: block;
+        width: 0;
+        height: 100%;
+        border-radius: 4px;
+        background: #3b82f6;
+        transition: width 240ms ease;
+      }
+
+      /* Один файл — процентов не знаем: полоса просто бежит. Ход такой, что
+         индикатор виден больше половины времени: уезжать за края он должен
+         ненадолго, иначе полоса выглядит пустой. */
+      .bar.busy i {
+        width: 45%;
+        animation: slide 1100ms cubic-bezier(0.22, 1, 0.36, 1) infinite;
+      }
+
+      .file {
+        max-width: 320px;
+        font-size: 12px;
+        color: #8b8b96;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        animation: rise 420ms 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      .message {
+        max-width: 340px;
+        max-height: 108px;
+        overflow-y: auto;
+        font-size: 12px;
+        line-height: 1.45;
+        color: #b9b9c4;
+        text-align: center;
+        white-space: pre-wrap;
+      }
+
+      .message:empty {
+        display: none;
+      }
+
+      .bad {
+        color: #f08a8a;
+      }
+
+      .close {
+        margin-top: 4px;
+        padding: 6px 18px;
+        border: 1px solid #3a3a44;
+        border-radius: 6px;
+        background: #222228;
+        color: #e9e9ee;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
+
+      .close:hover {
+        background: #2b2b33;
+      }
+
+      .close[hidden] {
+        display: none;
+      }
+
+      @keyframes rise {
+        from {
+          opacity: 0;
+          transform: translateY(6px);
+        }
+        to {
+          opacity: 1;
+          transform: none;
+        }
+      }
+
+      @keyframes slide {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(225%);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .mark,
+        .name,
+        .title,
+        .file {
+          animation: none;
+        }
+
+        .bar i {
+          animation: none;
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <img class="mark" src="/logo.png" alt="" />
+    <div class="name">marinPDF</div>
+    <div class="title" id="title">Готовим работу…</div>
+    <div class="bar" id="bar"><i id="fill"></i></div>
+    <div class="file" id="file"></div>
+    <div class="message" id="message"></div>
+    <button class="close" id="close" hidden>Закрыть</button>
+    <script>
+      // Язык окна — из настроек: страница живёт отдельно от приложения и
+      // провайдера языка здесь нет. Скрипт маленький и без сборщика, поэтому
+      // окно показывается так же быстро, как раньше.
+      (() => {
+        try {
+          const raw = localStorage.getItem('marinpdf.settings.v2');
+          const saved = raw ? JSON.parse(raw) : null;
+          const choice = saved?.language;
+          const locale =
+            choice === 'ru'
+              ? 'ru'
+              : choice === 'en'
+                ? 'en'
+                : /^ru/i.test(navigator.language || '')
+                  ? 'ru'
+                  : 'en';
+          document.documentElement.lang = locale;
+          if (locale !== 'en') return;
+          const set = (id, text) => {
+            const node = document.getElementById(id);
+            if (node) node.textContent = text;
+          };
+          set('title', 'Preparing the job…');
+          set('close', 'Close');
+        } catch {
+          // Хранилище недоступно — остаётся русский текст по умолчанию.
+        }
+      })();
+    </script>
+    <script type="module" src="/src/progress.ts"></script>
+  </body>
+</html>

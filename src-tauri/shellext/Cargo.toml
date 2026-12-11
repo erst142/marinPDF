@@ -1,0 +1,42 @@
+# COM-расширение оболочки Windows 11: пункт контекстного меню рядом с Bandizip.
+#
+# Отдельный крейт, а не модуль ядра: его собирают как cdylib и грузит оболочка
+# (Проводник), а не приложение. Пустая `[workspace]` — как у twain-worker и
+# jbig2-codec: крейт собирается сам, тесты запускаются
+# `cargo test --manifest-path src-tauri/shellext/Cargo.toml`.
+#
+# `rlib` в списке типов нужен только для тестов: тест собирает библиотеку как
+# обычный крейт и зовёт `DllGetClassObject` напрямую, без загрузки DLL.
+
+[package]
+name = "marinpdf-shellext"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "marinpdf_shellext"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# `windows-core` нужен не сам по себе: макрос `implement` подставляет в
+# сгенерированный код путь именно к нему, и без прямой зависимости сборка
+# падает с «could not find windows_core in the crate root».
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    # COM: фабрика классов, `CoTaskMemFree` для строк оболочки.
+    "Win32_System_Com",
+    # Путь к самой DLL — ищем программу рядом с собой.
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    # Реестр: путь к программе кладёт туда установщик.
+    "Win32_System_Registry",
+    # Оболочка: `IExplorerCommand`, `IShellItemArray`, `ShellExecuteW`.
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[workspace]

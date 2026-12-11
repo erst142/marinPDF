@@ -1,0 +1,188 @@
+/**
+ * Всплывающие уведомления.
+ *
+ * Лента переехала в `Ribbon.tsx`, строка состояния — в `StatusBar.tsx`,
+ * вкладки документов — в `TitleBar.tsx`: каркас окна разросся до
+ * полутысячи строк, и держать в одном файле четыре несвязанные области
+ * экрана перестало быть удобным.
+ */
+
+import clsx from 'clsx';
+import { AlertTriangle, Check, FolderSearch, Info, X } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+
+import { revealFile } from '../app/desktop';
+import { useStore, type Notice } from '../app/store';
+import { useLang } from '../lang/react';
+import { Spinner, IconButton, useExit } from './ui';
+
+// ---------------------------------------------------------------------------
+// Уведомления
+// ---------------------------------------------------------------------------
+
+/**
+ * Сколько живёт уведомление, прежде чем погаснуть само.
+ *
+ * Прогресс не гаснет по таймеру намеренно: он отражает живую задачу, и снимает
+ * его тот, кто её запустил. Ошибке дано больше времени, чем успеху, — её нужно
+ * успеть прочитать, она единственная объясняет, почему операция не вышла.
+ */
+const NOTICE_LIFETIME: Record<Notice['kind'], number | null> = {
+  success: 4000,
+  info: 4000,
+  // Предупреждение живёт дольше обычного: в нём — что при разборе потерялось,
+  // и это человек обязан прочитать, а не «информация мимоходом».
+  warning: 12000,
+  error: 10000,
+  progress: null,
+};
+
+export function Notices() {
+  const { notices, dismiss } = useStore();
+
+  // Область живых сообщений на месте всегда, даже когда уведомлений нет:
+  // программа чтения с экрана следит за областью и объявляет то, что в ней
+  // появилось. Если бы она появлялась вместе с первым уведомлением, его
+  // появление осталось бы необъявленным.
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="pointer-events-none fixed bottom-10 right-4 z-50 flex w-96 flex-col gap-2"
+    >
+      {notices.map((notice) => (
+        <NoticeCard key={notice.id} notice={notice} onDismiss={dismiss} />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Одно уведомление со своим таймером.
+ *
+ * Таймер живёт здесь, а не в общем эффекте над всем списком, и это
+ * принципиально. Раньше эффект зависел от массива `notices` целиком: любое
+ * новое сообщение снимало и заводило заново таймеры **всех** остальных. Пока
+ * операции идут одна за другой — а они так и идут, — ни одно уведомление не
+ * доживало до конца отсчёта, и угол экрана зарастал. Отдельный компонент
+ * отсчитывает только себя, и чужие сообщения ему безразличны.
+ *
+ * Наведение мышью отсчёт останавливает: пользователь читает — значит, сообщение
+ * ещё нужно. После увода курсора отсчёт начинается заново, а не продолжается с
+ * места остановки: так проще и так ведут себя все привычные всплывашки.
+ */
+function NoticeCard({
+  notice,
+  onDismiss,
+}: {
+  notice: Notice;
+  onDismiss: (id: string) => void;
+}) {
+  const { notify } = useStore();
+  const { t } = useLang();
+  const [paused, setPaused] = useState(false);
+  // Ошибка с действием («Показать в папке») по таймеру не гаснет: человек
+  // мог не успеть ни прочитать, ни нажать. Закрывает её он сам.
+  const lifetime =
+    notice.kind === 'error' && notice.outputs?.length ? null : NOTICE_LIFETIME[notice.kind];
+  // Уведомление гаснет перед уходом: карточка, исчезнувшая за один кадр,
+  // читается как обрыв.
+  const { closing, requestExit } = useExit(180);
+  // Зависимость от всего уведомления, а не только от его номера: сообщение
+  // с тем же номером заменяет прежнее (одинаковые тосты не копятся), и отсчёт
+  // нового должен начаться заново.
+  const dismiss = useCallback(
+    () => requestExit(() => onDismiss(notice.id)),
+    [requestExit, onDismiss, notice],
+  );
+
+  useEffect(() => {
+    if (lifetime === null || paused) return;
+    const timer = window.setTimeout(dismiss, lifetime);
+    return () => window.clearTimeout(timer);
+  }, [lifetime, paused, dismiss]);
+
+  const tone = {
+    success: 'border-success-line bg-success-soft',
+    error: 'border-danger-line bg-danger-soft',
+    info: 'border-accent-line bg-accent-soft',
+    warning: 'border-warning-line bg-warning-soft',
+    progress: 'border-line-mid bg-base/95',
+  }[notice.kind];
+
+  // Значок несёт тот же смысл, что и рамка: успех — зелёный, ошибка —
+  // красный, сообщение — акцентный. Иначе цвет рамки приходится угадывать.
+  const iconTone = {
+    success: 'text-success-fg',
+    error: 'text-danger-fg',
+    info: 'text-accent-soft-fg',
+    warning: 'text-warning-fg',
+    progress: 'text-muted',
+  }[notice.kind];
+
+  const Icon = {
+    success: Check,
+    error: AlertTriangle,
+    info: Info,
+    warning: AlertTriangle,
+    progress: Spinner,
+  }[notice.kind];
+
+  // Раньше здесь стоял `.catch(() => undefined)`, и кнопка на переименованном
+  // или удалённом файле просто ничего не делала — молча, без следа. Теперь
+  // показ файла — общий `revealFile`, и молчать не выйдет.
+  const reveal = (path: string) => revealFile(path, notify);
+
+  return (
+    <div
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      className={clsx(
+        'pointer-events-auto rounded-xl border px-4 py-3 shadow-2xl backdrop-blur',
+        closing ? 'mp-anim-toast-out' : 'mp-anim-toast',
+        tone,
+      )}
+    >
+      <div className="flex items-start gap-2.5">
+        <span className={clsx('mt-0.5 shrink-0', iconTone)}>
+          {notice.kind === 'progress' ? (
+            <Spinner className="h-3.5 w-3.5" />
+          ) : (
+            <Icon className="h-4 w-4" />
+          )}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold text-primary">{notice.title}</p>
+          {notice.detail && (
+            <p className="mt-1 text-[11px] leading-relaxed text-secondary">{notice.detail}</p>
+          )}
+          {notice.progress !== undefined && (
+            <div className="mt-2 h-1 overflow-hidden rounded-full bg-panel">
+              <div
+                className="h-full w-full origin-left bg-accent transition-transform duration-[var(--duration-base)]"
+                style={{ transform: `scaleX(${Math.round(notice.progress * 100) / 100})` }}
+              />
+            </div>
+          )}
+          {notice.outputs && notice.outputs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => reveal(notice.outputs![0])}
+              className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-medium text-accent-soft-fg transition-colors hover:underline"
+            >
+              <FolderSearch className="h-3.5 w-3.5" />
+              {t('shell.notice.showInFolder')}
+            </button>
+          )}
+        </div>
+        <IconButton
+          icon={<X className="h-3.5 w-3.5" />}
+          label={t('shell.notice.dismiss')}
+          size="sm"
+          onClick={dismiss}
+          className="-mr-1 -mt-1 shrink-0"
+        />
+      </div>
+    </div>
+  );
+}

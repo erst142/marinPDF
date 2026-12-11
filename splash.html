@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>marinPDF</title>
+    <style>
+      /*
+        Загрузочное окно.
+
+        Страница сознательно без скриптов: она должна нарисоваться мгновенно,
+        пока основное окно ещё грузится. Любая зависимость от сборщика здесь
+        означала бы лишние сотни миллисекунд белого экрана — ровно то, от чего
+        эта страница и лечит.
+
+        Цвета — те же, что у темы приложения (`src/index.css`): тёмная
+        поверхность #141416, акцент #3b82f6. Иначе на переходе от загрузочного
+        окна к основному моргал бы цвет.
+      */
+      :root {
+        color-scheme: dark;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+
+      body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        overflow: hidden;
+        background: #141416;
+        color: #e9e9ee;
+        font-family: 'Segoe UI', system-ui, sans-serif;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      .mark {
+        width: 104px;
+        height: 104px;
+        border-radius: 24px;
+        animation: rise 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      .name {
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        animation: rise 420ms 60ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      .hint {
+        font-size: 11px;
+        color: #8b8b96;
+        animation: rise 420ms 120ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      .bar {
+        width: 128px;
+        height: 2px;
+        margin-top: 4px;
+        overflow: hidden;
+        border-radius: 2px;
+        background: #26262c;
+        animation: rise 420ms 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      .bar i {
+        display: block;
+        width: 42%;
+        height: 100%;
+        border-radius: 2px;
+        background: #3b82f6;
+        animation: slide 1100ms cubic-bezier(0.22, 1, 0.36, 1) infinite;
+      }
+
+      @keyframes rise {
+        from {
+          opacity: 0;
+          transform: translateY(6px);
+        }
+        to {
+          opacity: 1;
+          transform: none;
+        }
+      }
+
+      @keyframes slide {
+        from {
+          transform: translateX(-110%);
+        }
+        to {
+          transform: translateX(340%);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .mark,
+        .name,
+        .hint,
+        .bar {
+          animation: none;
+        }
+
+        .bar i {
+          animation: none;
+          width: 100%;
+          opacity: 0.5;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <img class="mark" src="/logo.png" alt="" />
+    <div class="name">marinPDF</div>
+    <div class="hint" id="hint">Готовим рабочее место…</div>
+    <div class="bar"><i></i></div>
+    <script>
+      // Язык заставки — из настроек: страница намеренно без сборщика, но
+      // переключить язык надо и на ней.
+      (() => {
+        try {
+          const raw = localStorage.getItem('marinpdf.settings.v2');
+          const saved = raw ? JSON.parse(raw) : null;
+          const choice = saved?.language;
+          const locale =
+            choice === 'ru'
+              ? 'ru'
+              : choice === 'en'
+                ? 'en'
+                : /^ru/i.test(navigator.language || '')
+                  ? 'ru'
+                  : 'en';
+          document.documentElement.lang = locale;
+          if (locale !== 'en') return;
+          const node = document.getElementById('hint');
+          if (node) node.textContent = 'Preparing the workspace…';
+        } catch {
+          // Хранилище недоступно — остаётся русский текст по умолчанию.
+        }
+      })();
+    </script>
+  </body>
+</html>

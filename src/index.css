@@ -1,0 +1,630 @@
+@import "tailwindcss";
+
+/* Оформление, общее для всего окна.
+ *
+ * Цвета живут не в классах, а в переменных: `--base`, `--panel`, `--fg-*`,
+ * `--accent` и так далее. Классы вроде `bg-panel` или `text-muted` — это
+ * имена ролей, а не оттенки: тёмная и светлая тема подставляют под них
+ * разные значения, и переключение темы перекрашивает всё окно целиком,
+ * не трогая ни одной компоненты.
+ *
+ * Почему не палитра Tailwind: у неё номера означают «темнее» — в тёмной
+ * теме `neutral-900` это фон, а в светлой тот же номер должен стать почти
+ * белым, и наоборот. Номера нельзя перевернуть, а роли можно.
+ */
+
+@theme {
+  --font-sans:
+    'Segoe UI', 'Inter', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'Cascadia Mono', 'JetBrains Mono', Consolas, 'Courier New', monospace;
+
+  /* Шкала иконок: 14 — подпись рядом с текстом, 16 — кнопка, 18 — лента,
+     20 — заголовок окна. */
+  --size-icon-xs: 14px;
+  --size-icon-sm: 16px;
+  --size-icon-md: 18px;
+  --size-icon-lg: 20px;
+}
+
+/* Шкала анимаций — отдельным блоком и всегда целиком.
+ *
+ * `static` здесь не для красоты: Tailwind выкидывает из `:root` те переменные
+ * темы, на которые ни одна утилита не ссылается. Шкала с выброшенной
+ * ступенью — это шкала с дырой: `var(--duration-slow)` в коде дал бы пустоту,
+ * и переход просто не поехал бы. */
+@theme static {
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 260ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@theme {
+  /* Переходы по умолчанию — те же, что и у наших анимаций.
+   *
+   * Без этого каждая кнопка перекрашивалась за 150 мс по кривой Tailwind, а
+   * шторка панели — за 200 мс по своей: окно выглядело собранным из разных
+   * приложений. Теперь `transition-colors` без явной длительности — это
+   * `--duration-base` по `--ease-out`, то есть ровно то, чем двигаются окно,
+   * панель и уведомление. */
+  --default-transition-duration: var(--duration-base);
+  --default-transition-timing-function: var(--ease-out);
+}
+
+/* Роли оформления. `inline` — чтобы утилиты Tailwind ссылались на живые
+ * переменные и менялись вместе с темой, а не на значения, запечённые при
+ * сборке. */
+@theme inline {
+  --color-base: var(--base);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-sunken: var(--sunken);
+  --color-overlay: var(--overlay);
+
+  --color-line: var(--line);
+  --color-line-mid: var(--line-mid);
+  --color-line-strong: var(--line-strong);
+  --color-line-input: var(--line-input);
+
+  --color-primary: var(--fg-primary);
+  --color-secondary: var(--fg-secondary);
+  --color-muted: var(--fg-muted);
+  --color-faint: var(--fg-faint);
+  --color-disabled: var(--fg-disabled);
+
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-muted: var(--accent-muted);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-soft-fg: var(--accent-soft-fg);
+  --color-accent-line: var(--accent-line);
+  --color-accent-fill: var(--accent-fill);
+  --color-accent-fill-hover: var(--accent-fill-hover);
+
+  --color-success: var(--success);
+  --color-success-fg: var(--success-fg);
+  --color-success-soft: var(--success-soft);
+  --color-success-line: var(--success-line);
+  --color-success-on: var(--success-on);
+
+  --color-danger: var(--danger);
+  --color-danger-fg: var(--danger-fg);
+  --color-danger-soft: var(--danger-soft);
+  --color-danger-line: var(--danger-line);
+  --color-danger-on: var(--danger-on);
+
+  --color-warning: var(--warning);
+  --color-warning-fg: var(--warning-fg);
+  --color-warning-soft: var(--warning-soft);
+  --color-warning-line: var(--warning-line);
+  --color-warning-on: var(--warning-on);
+}
+
+/* --- Тёмная тема (по умолчанию) ---------------------------------------- */
+
+:root {
+  color-scheme: dark;
+
+  /* Поверхности: от самой глубокой к самой светлой. */
+  --base: #141416;
+  --panel: #1c1c20;
+  --raised: #26262c;
+  --sunken: #0d0d0f;
+  --overlay: #202026;
+
+  /* Границы: чем выше роль, тем заметнее. */
+  --line: #26262c;
+  --line-mid: #34343c;
+  --line-strong: #4a4a55;
+  /* Граница поля ввода. Отдельная роль: границу поля человек должен видеть
+     на любой поверхности, а `--line-mid` для этого слишком слабый — 1,4:1 на
+     панели. Здесь не меньше 3:1 на всех поверхностях (WCAG 1.4.11). */
+  --line-input: #707077;
+
+  /* Текст: от главного к еле заметному. `--fg-faint` — нижняя граница
+     читаемости: 4,7:1 на `--raised`, 5,3:1 на `--panel` (было 3,3 и 3,7). */
+  --fg-primary: #f2f2f5;
+  --fg-secondary: #d3d3dc;
+  --fg-muted: #9b9ba6;
+  --fg-faint: #8f8f9a;
+  --fg-disabled: #55555f;
+
+  /* Акцент: значение приходит из настроек, цвет Windows или свой. */
+  --accent: var(--mp-accent, #3b82f6);
+  --accent-fg: var(--mp-accent-fg, #ffffff);
+  --accent-strong: color-mix(in oklab, var(--accent) 86%, #000000);
+  --accent-muted: color-mix(in oklab, var(--accent) 72%, var(--base));
+  --accent-soft: color-mix(in oklab, var(--accent) 16%, var(--panel));
+  --accent-line: color-mix(in oklab, var(--accent) 48%, var(--line));
+  /* Заливка кнопки и текст на ней. Значения считает `theme.tsx`: он знает
+     акцент и подбирает пару так, чтобы подпись читалась на любом акценте —
+     в том числе светлом, где белый текст даёт 2:1. Пока скрипт не отработал,
+     действуют прежние значения. */
+  --accent-fill: var(--mp-accent-fill, var(--accent-strong));
+  --accent-fill-hover: var(--mp-accent-fill-hover, var(--accent));
+  /* Текст на светлой акцентной подложке. Отдельный от `--accent-fg`: тот
+   * считается для залитой кнопки, где подложка — сам акцент. */
+  --accent-soft-fg: color-mix(in oklab, var(--accent) 62%, #ffffff);
+
+  /* Служебные цвета: успех, ошибка, предупреждение. */
+  /* Служебный цвет — заливка плашки; `-fg` — текст на панели и на мягкой
+     подложке; `-on` — текст на самой заливке. Роли разные: `success-fg` на
+     `success` даёт 1,3:1, то есть подпись на зелёной плашке не читалась. */
+  --success: #34d399;
+  --success-fg: #6ee7b7;
+  --success-soft: #052e23;
+  --success-line: #065f46;
+  --success-on: #052e23;
+
+  --danger: #f87171;
+  --danger-fg: #fca5a5;
+  --danger-soft: #3f1013;
+  --danger-line: #7f1d1d;
+  --danger-on: #3f1013;
+
+  --warning: #fbbf24;
+  --warning-fg: #fcd34d;
+  --warning-soft: #3a2405;
+  --warning-line: #78350f;
+  --warning-on: #3a2405;
+}
+
+/* --- Светлая тема ------------------------------------------------------- */
+
+/* Те же роли, другие значения. Поверхности становятся светлыми, текст —
+ * тёмным, а акцент остаётся тем же цветом: он приходит из Windows или от
+ * человека и потому не зависит от темы. */
+[data-theme='light'] {
+  color-scheme: light;
+
+  --base: #f1f1f4;
+  --panel: #ffffff;
+  --raised: #ececef;
+  --sunken: #f7f7f9;
+  --overlay: #ffffff;
+
+  --line: #e2e2e8;
+  --line-mid: #cfcfd8;
+  --line-strong: #a9a9b5;
+  --line-input: #767683;
+
+  --fg-primary: #16161a;
+  --fg-secondary: #34343d;
+  --fg-muted: #61616d;
+  --fg-faint: #676773;
+  --fg-disabled: #a6a6b1;
+
+  /* Акцент на светлом фоне темнее: тот же оттенок, но приглушённый к фону. */
+  --accent-strong: color-mix(in oklab, var(--accent) 88%, #000000);
+  --accent-muted: color-mix(in oklab, var(--accent) 82%, #000000);
+  --accent-soft: color-mix(in oklab, var(--accent) 12%, var(--panel));
+  --accent-line: color-mix(in oklab, var(--accent) 38%, var(--line));
+  /* На бледной подложке акцент должен быть тёмным: белым по светлому не прочесть. */
+  --accent-soft-fg: color-mix(in oklab, var(--accent) 82%, #000000);
+
+  --success: #059669;
+  --success-fg: #047857;
+  --success-soft: #ecfdf5;
+  --success-line: #a7f3d0;
+  --success-on: #031c16;
+
+  --danger: #dc2626;
+  --danger-fg: #b91c1c;
+  --danger-soft: #fef2f2;
+  --danger-line: #fecaca;
+  --danger-on: #ffffff;
+
+  --warning: #d97706;
+  --warning-fg: #b45309;
+  --warning-soft: #fffbeb;
+  --warning-line: #fde68a;
+  --warning-on: #451a03;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background-color: var(--base);
+  color: var(--fg-secondary);
+  /* Системный интерфейс не должен предлагать выделять подписи кнопок. */
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Текст, который человек может захотеть скопировать, выделять разрешаем. */
+input,
+textarea,
+pre,
+code,
+.select-all,
+[data-selectable] {
+  user-select: text;
+}
+
+/* Полосы прокрутки в тон окну: стандартные светлые режут глаз на тёмном
+   фоне, а на светлом тёмные — то же самое. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--line-strong);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--fg-faint);
+}
+
+/* Числовые поля: стрелки увеличения-уменьшения занимают место и почти не
+   используются — значения тут набираются с клавиатуры. */
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+input[type='number'] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+/* Заметная рамка фокуса — обязательна для работы с клавиатуры. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Выделение текста: полупрозрачный акцент, сквозь который читается
+   оригинал. */
+::selection {
+  background: color-mix(in oklab, var(--accent) 32%, transparent);
+}
+
+/* Смена темы: на время переключения переходы отключаются. Иначе каждая
+   кнопка перекрашивается со своей скоростью, и окно на 180 мс «размазывается»
+   — человек видит не тему, а мешанину полутонов. Класс ставит `theme.tsx` и
+   снимает через кадр. */
+html.mp-theme-switch *,
+html.mp-theme-switch *::before,
+html.mp-theme-switch *::after {
+  transition: none !important;
+}
+
+/* Уважение к системной настройке: человек просил меньше движения — значит,
+   движения нет. Анимации отключаются целиком, а не замедляются. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Спиннер — не украшение, а признак работы: он обязан крутиться и при
+     отключённом движении, иначе окно выглядит зависшим. Вращение ничего не
+     двигает по экрану, укачивания от него нет. */
+  .mp-spin {
+    animation-duration: 1s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
+
+/* --- Появление и исчезновение -------------------------------------------- */
+
+/* Движения в окне — по одной шкале: `--duration-*` и `--ease-*` оттуда же.
+ *
+ * Классы, а не Tailwind-утилиты: `animate-*` в Tailwind живёт по своей
+ * шкале и не знает про `--duration-base`. Свои три анимации — те, что
+ * встречаются во всём окне: появление всплывашки, появление мелочи
+ * (подсказки, меню, панели), появление окна. */
+@keyframes mp-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes mp-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes mp-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Затухание подложки окна: ею пользуется нативный `<dialog>`, который
+   гаснет перед закрытием. У самой карточки уход сделан переходом —
+   см. ниже. */
+@keyframes mp-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* Появление — на `backwards`, а не на `both`.
+ *
+ * При `both` доигравшая анимация продолжает держать `opacity` и `transform`,
+ * и Chromium не начинает переход по свойству, которое ещё держит анимация:
+ * уход вышел бы обрывом, а не гашением. С `backwards` после конца анимации
+ * элемент возвращается к обычным стилям (у всех трёх анимаций конечное
+ * состояние совпадает с обычным), и переход ухода стартует ровно с того
+ * места, где человек оставил элемент. */
+/* Появление уведомления: снизу вверх, чтобы глаз заметил, откуда оно
+   пришло. */
+.mp-anim-toast {
+  animation: mp-fade-up var(--duration-base) var(--ease-out) backwards;
+}
+
+/* Появление мелочи: подсказка, меню, всплывашка на листе, панель. Только
+ * прозрачность: у этих элементов своя геометрия (`translate`, `scale`), и
+ * анимация преобразования сбила бы её на полпути. */
+.mp-anim-fade {
+  animation: mp-fade-in var(--duration-fast) var(--ease-out) backwards;
+}
+
+/* Появление окна: чуть заметнее, чем мелочь. */
+.mp-anim-dialog {
+  animation: mp-scale-in var(--duration-base) var(--ease-out) backwards;
+}
+
+/* Уход тех же поверхностей.
+ *
+ * Уход сделан переходом, а не keyframes: переход продолжает движение с
+ * текущего значения, keyframes при смене класса начинают заново. Подсказка,
+ * которую человек увел с полупрозрачной, при уходе мигнула бы обратно в
+ * непрозрачную — а это как раз тот обрыв, ради которого уход и затевался.
+ *
+ * Появление остаётся на keyframes: там анимация идёт от нуля, и начинать
+ * надо именно с нуля.
+ */
+.mp-anim-fade-out {
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.mp-anim-dialog-out {
+  opacity: 0;
+  transform: scale(0.985);
+  transition:
+    opacity var(--duration-base) var(--ease-out),
+    transform var(--duration-base) var(--ease-out);
+}
+
+/* Подложка окна гаснет вместе с карточкой, иначе карточка осталась бы
+   висеть на пустом месте. */
+.mp-anim-backdrop-out {
+  opacity: 0;
+  transition: opacity var(--duration-base) var(--ease-out);
+}
+
+/* Уход уведомления — зеркало появления: та же длительность и та же кривая,
+   только вниз. Уведомление, растворившееся на месте, читается как выключенный
+   свет; уехавшее вниз — как убранное сообщение. */
+.mp-anim-toast-out {
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity var(--duration-base) var(--ease-out),
+    transform var(--duration-base) var(--ease-out);
+}
+
+/* Спиннер работы. Вращение не двигает ничего по экрану, поэтому его не
+   выключает и `prefers-reduced-motion` — иначе окно выглядит зависшим. */
+@keyframes mp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.mp-spin {
+  animation: mp-spin 1s linear infinite;
+}
+
+/* --- Модальное окно: нативный <dialog> ---------------------------------- */
+
+/* Подложка окна — это `::backdrop` нативного `<dialog>`, а не отдельный слой
+ * поверх страницы: окно живёт в верхнем слое браузера, поверх всего, что
+ * есть на странице, — и не зависит от того, где в дереве оно стоит. */
+/* `display` — только у открытого окна: браузер прячет закрытый `<dialog>`
+ * правилом `dialog:not([open]) { display: none }`, а любая наша utility-класса
+ * с `display` перебила бы его — и окно висело бы на экране всегда, даже
+ * до открытия. Поэтому раскладку окна задаёт это правило, а не класс.
+ */
+dialog.mp-dialog[open] {
+  display: flex;
+}
+
+dialog.mp-dialog::backdrop {
+  background: rgb(0 0 0 / 0.55);
+}
+
+/* Страница под окном недоступна, но колесо всё равно не должно уводить её
+ * вниз: жест, начатый поверх окна, не должен уезжать под подложку. */
+dialog.mp-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.mp-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Подложка гаснет вместе с карточкой. */
+dialog.mp-dialog.mp-dialog-closing::backdrop {
+  animation: mp-fade-out var(--duration-base) var(--ease-out) both;
+}
+
+/* Текстовый слой просмотрщика.
+ *
+ * Поверх картинки страницы лежат прозрачные строки — по одной на строку
+ * оригинала. Выделение, копирование и поиск работают обычным браузерным
+ * способом, а вся хитрость в трёх вещах.
+ *
+ * Первая — порядок слоёв. Слой обязан лежать **над** картинкой и над
+ * разметкой: под ними он не получает нажатий, и выделение мышью не работает
+ * вовсе. Ровно на этом оно и ломалось.
+ *
+ * Вторая — ширина. Документ набран своими шрифтами, которых у нас нет, и
+ * любая замена даст другую ширину строки. Поэтому строка рисуется одним
+ * шрифтом и сжимается до нужной ширины преобразованием `scaleX`. Величину
+ * считает `PageView` один раз на строку: она не зависит от масштаба.
+ *
+ * Третья — кегль через `--pv-scale`. При изменении масштаба ни один элемент
+ * слоя не переписывается, меняется одно число на странице. Это не только
+ * быстро: перезапись элементов посреди выделения сбивала его.
+ */
+.text-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: clip;
+  line-height: 1;
+  text-align: initial;
+  transform-origin: 0 0;
+  forced-color-adjust: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.text-layer span {
+  position: absolute;
+  white-space: pre;
+  color: transparent;
+  /* Курсор у строк — тот же, что у инструмента. Своё «text» здесь было
+     помехой: поверх любого текста курсор оставался палочкой, и значок
+     маркера (как и ластика) не появлялся нигде, где есть текст. */
+  cursor: inherit;
+  transform-origin: 0 0;
+  transform: scaleX(var(--scale-x, 1));
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Замыкающий блок — приём pdf.js.
+ *
+ * Пока кнопка мыши нажата, он растягивается на весь слой и перехватывает
+ * попытки выделения в пустоте между строками. Без него курсор, уехавший за
+ * последнюю строку, тянет выделение на соседние страницы, и оно мигает. */
+.text-layer .end-of-content {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: -1;
+  /* Курсор — как у инструмента: пока блок накрывает слой (идёт выделение),
+     стрелка не должна выглядеть как смена инструмента. */
+  cursor: inherit;
+  user-select: none;
+}
+
+/* Контейнер ячейки таблицы: занимает всю ячейку — вместе с пустым полем
+   под текстом. По нему видно, где ячейка кончилась: выделение в пустом поле
+   не должно проваливаться в строку под ней. */
+.text-layer span.pdf-table-cell {
+  transform: none;
+  white-space: normal;
+  background: transparent;
+}
+
+/* Пока кнопка мыши нажата, замыкающий блок накрывает весь слой. Курсор,
+   ушедший в межколонник или за последнюю строку, упирается в него, и
+   выделение не перескакивает на соседнюю колонку или страницу. */
+.text-layer.selecting .end-of-content {
+  inset: 0;
+}
+
+/* Разметка лежит между картинкой и текстом: её видно, но нажатия она не
+   перехватывает. */
+.page-markup {
+  z-index: 1;
+}
+
+/* Подложка выделения.
+ *
+ * Текст в слое прозрачный — видно только её, и системный цвет слишком плотный:
+ * страница под ним пропадает. Берём полупрозрачный акцент, сквозь который
+ * читается оригинал. */
+/* Выделение рисует приложение — прямоугольниками строк, по рамкам слов из
+ * разбора страницы. Собственная подсветка браузера идёт по глифам: между
+ * словами остаются белые промежутки, и выключенная по формату строка
+ * рассыпается на куски. Поэтому здесь подсветка выключена — рисует
+ * `TextSelection`. */
+.text-layer ::selection {
+  background: transparent;
+}
+
+/* Подсветка выделения: тот же цвет, что был у браузерной, — полупрозрачный
+ * акцент, сквозь который читается оригинал. */
+.mp-selection {
+  background: color-mix(in oklab, var(--accent) 32%, transparent);
+}
+
+/* Подсветка найденного текста.
+ *
+ * Жёлтая — как в браузерах: человек ищет взглядом, и жёлтый на странице
+ * виден сразу, мимо напечатанных букв. Текущее совпадение — оранжевое и с
+ * обводкой: по нему видно, где человек стоит сейчас, когда находок много. */
+.mp-search {
+  background: color-mix(in oklab, #ffd400 45%, transparent);
+  mix-blend-mode: multiply;
+}
+
+.mp-search-current {
+  background: color-mix(in oklab, #ff9226 60%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, #d97706 65%, transparent);
+}
+
+/* В тёмной теме жёлтый по белому листу всё равно виден, но смешивание с
+ * бумагой уходит: подсветка становится плотной и гасит текст. */
+.dark .mp-search {
+  background: color-mix(in oklab, #ffd400 30%, transparent);
+  mix-blend-mode: normal;
+}
+
+.dark .mp-search-current {
+  background: color-mix(in oklab, #ff9226 40%, transparent);
+}
+
+.text-layer ::-moz-selection {
+  background: transparent;
+}

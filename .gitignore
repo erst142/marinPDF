@@ -1,0 +1,55 @@
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Каталог сборки cargo во всех крейтах репозитория.
+target/
+src-tauri/target/
+src-tauri/twain-worker/target/
+src-tauri/shellext/target/
+src-tauri/jbig2-codec/target/
+
+# Схемы capabilities генерирует сборщик Tauri.
+src-tauri/gen/
+
+# Кэш Vite: у каждой сессии свой (в node_modules он был бы общим).
+.vite-cache/
+
+# Библиотека PDFium загружается скриптом установки — в репозитории её держать
+# незачем: 7 МБ бинарника, привязанного к версии биндингов.
+src-tauri/resources/pdfium.dll
+
+# Посредник TWAIN собирается из исходников этого же репозитория командой
+# `npm run build:twain`.
+src-tauri/resources/twain-worker32.exe
+
+# Расширение оболочки для верхнего меню Проводника: DLL, подписанный пакет
+# MSIX и публичная часть сертификата. Всё это собирается командой
+# `npm run build:shellext`.
+src-tauri/resources/marinpdf_shellext.dll
+src-tauri/resources/marinpdf-shell.msix
+src-tauri/resources/marinpdf-shell.cer
+
+# Графика установщика: собирается скриптом `npm run build:installer-art`
+# из иконки приложения, в репозитории ей не место.
+src-tauri/windows/art/
+
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
+*.err
+*.tmp
+
+# Ключи подписи: в репозитории им не место.
+*.pfx
+*.p12
+*.key
+*.pem
+
+# Черновики и временные файлы — в репозитории им не место.
+.i18n-tmp/
+.lang-tmp/
+tsconfig.node.tsbuildinfo

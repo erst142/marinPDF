@@ -1,0 +1,297 @@
+{
+  "models": [
+    {
+      "id": "detect/doccornernet-lean",
+      "title": "DocCornerNet LEAN",
+      "note": "Находит углы листа там, где обычный поиск краёв бессилен: белый документ на светлом столе. Работает на процессоре, без интернета.",
+      "license": "MIT",
+      "contract": {
+        "profile": "corner-regression",
+        "side": 224,
+        "layout": "nhwc",
+        "coords": "coords",
+        "score": "score_logit",
+        "scoreIsLogit": true
+      },
+      "baseUrl": "https://raw.githubusercontent.com",
+      "repo": "marquaye/scanic/ebd272c0eed93e7f8df03ff4a58a25063cf83ae0/scripts/ml-spike/model",
+      "dir": "doccornernet",
+      "files": [
+        {
+          "path": "doccornernet_lean.onnx",
+          "role": "model",
+          "bytes": 1823651,
+          "sha256": "4882f465e4fc57b6b1ade4d50efe0f245fd73e5bb294f74f2d97256ca4fcf48c"
+        }
+      ],
+      "recommended": true
+    },
+    {
+      "id": "detect/u2netp",
+      "title": "U-2-Net tiny — маска листа",
+      "note": "Выделяет лист как главный предмет в кадре и обводит его маску. Хороша на снимках с телефона, где лист лежит на столе; на скане со стекла главным предметом может оказаться текстовый блок — там надёжнее DocCornerNet.",
+      "license": "Apache-2.0",
+      "contract": { "profile": "document-mask", "side": 320 },
+      "baseUrl": "https://huggingface.co",
+      "repo": "BritishWerewolf/U-2-Netp/resolve/7112208dbac3a3642496c8d54e2f0f9bb3dc1dc8",
+      "dir": "u2netp",
+      "files": [
+        {
+          "path": "onnx/model.onnx",
+          "role": "model",
+          "bytes": 4574861,
+          "sha256": "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8"
+        }
+      ]
+    },
+    {
+      "id": "layout/pp-doclayout-s",
+      "title": "PP-DocLayout-S — границы абзацев",
+      "note": "Находит на странице абзацы, заголовки, подписи и колонтитулы там, где геометрия ошибается. Без неё рамки текста собирает геометрия — это обычный режим, а не поломка.",
+      "license": "Apache-2.0",
+      "contract": { "profile": "doc-layout" },
+      "baseUrl": "https://huggingface.co",
+      "repo": "stefanj0/PP-DocLayout-S-ONNX/resolve/7e851b9e5ad66613d7318a3213ab3336ebe0a514",
+      "dir": "layout",
+      "files": [
+        {
+          "path": "pp_doclayout_s.onnx",
+          "role": "model",
+          "bytes": 4917852,
+          "sha256": "33688dbee1c23e34b81777e97cb428eb40f24b242c02b5f623484959e830aec8"
+        }
+      ],
+      "recommended": true
+    },
+    {
+      "id": "ocr/ppocrv5-det-mobile",
+      "title": "PP-OCRv5 — поиск строк",
+      "note": "Находит строки текста на странице любого языка. Нужен вместе с распознавателем нужного языка. Работает на процессоре, без интернета.",
+      "license": "Apache-2.0",
+      "contract": { "profile": "ppocr-det" },
+      "baseUrl": "https://huggingface.co",
+      "repo": "webnn/PP-OCRv5-ONNX/resolve/006b4419a415072fbb16a1d7d0d8548f789a8fae",
+      "dir": "ppocr/det-v5-mobile",
+      "files": [
+        {
+          "path": "ch_PP-OCRv5_det.onnx",
+          "role": "model",
+          "bytes": 4748769,
+          "sha256": "d7fe3ea74652890722c0f4d02458b7261d9f5ae6c92904d05707c9eb155c7924"
+        }
+      ],
+      "recommended": true
+    },
+    {
+      "id": "ocr/ppocrv5-rec-eslav",
+      "title": "PP-OCRv5 — кириллица",
+      "note": "Распознаёт русский, украинский, белорусский и болгарский текст вместе с латиницей. Сообщает уверенность по каждому слову.",
+      "license": "Apache-2.0",
+      "contract": { "profile": "ppocr-rec", "height": 48 },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "ppocr/rec-v5-eslav",
+      "files": [
+        {
+          "path": "languages/eslav/rec.onnx",
+          "role": "model",
+          "bytes": 7870092,
+          "sha256": "dc6bf0e855247decce214ba6dae5bc135fa0ad725a5918a7fcfb59fad6c9cdee"
+        },
+        {
+          "path": "languages/eslav/dict.txt",
+          "role": "dict",
+          "bytes": 1663,
+          "sha256": "3e95f1581557162870cacdba5af91a4c6be2890710d395b0c3c7578e7ee5e6eb"
+        }
+      ],
+      "languages": ["ru", "uk", "be", "bg", "en"],
+      "recommended": true
+    },
+    {
+      "id": "ocr/ppocrv5-rec-en",
+      "title": "PP-OCRv5 — английский",
+      "note": "Распознаёт латиницу. Для русских документов не нужен: кириллический распознаватель читает и латиницу.",
+      "license": "Apache-2.0",
+      "contract": { "profile": "ppocr-rec", "height": 48 },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "ppocr/rec-v5-en",
+      "files": [
+        {
+          "path": "languages/english/rec.onnx",
+          "role": "model",
+          "bytes": 7830888,
+          "sha256": "4e16deb22c4da6468bdca539b2cd3c8687825538b67109177c47d359ab994cd7"
+        },
+        {
+          "path": "languages/english/dict.txt",
+          "role": "dict",
+          "bytes": 1416,
+          "sha256": "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6"
+        }
+      ],
+      "languages": ["en"]
+    },
+    {
+      "id": "translate/m2m100-418m",
+      "title": "M2M100 — сто языков одной моделью",
+      "note": "Переводит между любыми двумя из ста языков, и качать пару отдельно не нужно. Медленнее и тяжелее Opus-MT; там, где есть своя пара Opus-MT, берётся она.",
+      "license": "MIT",
+      "contract": { "profile": "m2m100" },
+      "baseUrl": "https://huggingface.co",
+      "repo": "Xenova/m2m100_418M/resolve/9c374f0b7aca709787cea97b047bfbbd1559d177",
+      "dir": "m2m100-418m",
+      "files": [
+        {
+          "path": "config.json",
+          "role": "config",
+          "bytes": 908,
+          "sha256": "1dbdf77ddc7809acd4c54ccf0eab46f840b40174afb1b6f6de8787244e832938"
+        },
+        { "path": "tokenizer.json", "role": "tokenizer", "bytes": 7988527 },
+        {
+          "path": "onnx/encoder_model_quantized.onnx",
+          "role": "encoder",
+          "bytes": 287856370,
+          "sha256": "13a94e354a9140764eb81102d77d3ec6952d796e6f113c651eeb3c3443da0386"
+        },
+        {
+          "path": "onnx/decoder_model_merged_quantized.onnx",
+          "role": "decoder",
+          "bytes": 344128178,
+          "sha256": "007654bcabb6cea6fd3bde34ce933137b431330b3755781145d7b6906270b45a"
+        }
+      ],
+      "languages": [
+        "af", "am", "ar", "ast", "az", "ba", "be", "bg", "bn", "br", "bs", "ca", "ceb", "cs",
+        "cy", "da", "de", "el", "en", "es", "et", "fa", "ff", "fi", "fr", "fy", "ga", "gd",
+        "gl", "gu", "ha", "he", "hi", "hr", "ht", "hu", "hy", "id", "ig", "ilo", "is", "it",
+        "ja", "jv", "ka", "kk", "km", "kn", "ko", "lb", "lg", "ln", "lo", "lt", "lv", "mg",
+        "mk", "ml", "mn", "mr", "ms", "my", "ne", "nl", "no", "ns", "oc", "or", "pa", "pl",
+        "ps", "pt", "ro", "ru", "sd", "si", "sk", "sl", "so", "sq", "sr", "ss", "su", "sv",
+        "sw", "ta", "th", "tl", "tn", "tr", "uk", "ur", "uz", "vi", "wo", "xh", "yi", "yo",
+        "zh", "zu"
+      ]
+    },
+    {
+      "id": "translate/nllb-200-600m",
+      "title": "NLLB-200 — двести языков одной моделью",
+      "note": "Многоязычная модель Meta: переводит между двумястами языками, и там, где пары Opus-MT нет, она единственный вариант. На паре en→ru Opus-MT ей не уступает, но весит она больше и переводит медленнее. Лицензия CC-BY-NC — только для некоммерческого использования.",
+      "license": "CC-BY-NC-4.0",
+      "contract": {
+        "profile": "nllb",
+        "codes": {
+          "ru": "rus_Cyrl",
+          "en": "eng_Latn",
+          "de": "deu_Latn",
+          "fr": "fra_Latn",
+          "es": "spa_Latn",
+          "it": "ita_Latn",
+          "pt": "por_Latn",
+          "zh": "zho_Hans",
+          "ja": "jpn_Jpan",
+          "ko": "kor_Hang",
+          "uk": "ukr_Cyrl",
+          "be": "bel_Cyrl",
+          "kk": "kaz_Cyrl",
+          "pl": "pol_Latn",
+          "cs": "ces_Latn",
+          "tr": "tur_Latn",
+          "ar": "arb_Arab"
+        }
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "Xenova/nllb-200-distilled-600M/resolve/261c31d1a5732c67cdd16d80e8d6088507c7ccea",
+      "dir": "nllb-200-600m",
+      "files": [
+        { "path": "config.json", "role": "config", "bytes": 873 },
+        {
+          "path": "tokenizer.json",
+          "role": "tokenizer",
+          "bytes": 17331224,
+          "sha256": "8ac789ad7dabea44d41537822d48c516ba358374c51813e2cba78c006e150c94"
+        },
+        {
+          "path": "onnx/encoder_model_quantized.onnx",
+          "role": "encoder",
+          "bytes": 419120483,
+          "sha256": "5cde664eacba07a62f198857ec6c06e09572b1ebb77c8137f1fa99ac604a3a28"
+        },
+        {
+          "path": "onnx/decoder_model_merged_quantized.onnx",
+          "role": "decoder",
+          "bytes": 475505771,
+          "sha256": "dd66608c2a4194e78f95548fa0e64f24302303698c5b09fa8e1f9e16ec00676b"
+        }
+      ],
+      "languages": [
+        "ru", "en", "de", "fr", "es", "it", "pt", "zh", "ja", "ko", "uk", "be", "kk",
+        "pl", "cs", "tr", "ar"
+      ]
+    },
+    {
+      "id": "translate/firefox-en-ru",
+      "title": "Firefox Translations — английский в русский",
+      "note": "Движок Firefox Translations: модель вдвое меньше Opus-MT и переводит вчетверо быстрее, а пачка абзацев идёт по потокам. Файлы — зеркало моделей Firefox на Hugging Face, а не сам Firefox.",
+      "license": "MPL-2.0",
+      "contract": { "profile": "firefox-translations" },
+      "baseUrl": "https://huggingface.co",
+      "repo": "pisar/firefox-translations-models/resolve/886d5ef073c239cd9c4f540c83b40faf2d5ad139/en-ru",
+      "dir": "firefox/en-ru",
+      "files": [
+        {
+          "path": "model.enru.intgemm.alphas.bin",
+          "role": "model",
+          "bytes": 31561787,
+          "sha256": "184cb5cda528eeefc0f75f5d0035d787b71d74af135e3c5608d01ae02ecfb920"
+        },
+        {
+          "path": "vocab.enru.spm",
+          "role": "tokenizer",
+          "bytes": 904455,
+          "sha256": "56ee63e14e8cb926c394242adc3ed7cc602644c3d33058cff2ce2959d52a6258"
+        },
+        {
+          "path": "lex.50.50.enru.s2t.bin",
+          "role": "dict",
+          "bytes": 2774540,
+          "sha256": "4d91839726b960e70b6d05c53d0cffd16262832b1c0e1ea99d66f412dcc6a239"
+        }
+      ],
+      "languages": ["en", "ru"],
+      "recommended": true
+    },
+    {
+      "id": "translate/firefox-ru-en",
+      "title": "Firefox Translations — русский в английский",
+      "note": "Обратная пара того же движка. Модель вдвое меньше Opus-MT и переводит вчетверо быстрее, а пачка абзацев идёт по потокам.",
+      "license": "MPL-2.0",
+      "contract": { "profile": "firefox-translations" },
+      "baseUrl": "https://huggingface.co",
+      "repo": "pisar/firefox-translations-models/resolve/886d5ef073c239cd9c4f540c83b40faf2d5ad139/ru-en",
+      "dir": "firefox/ru-en",
+      "files": [
+        {
+          "path": "model.ruen.intgemm.alphas.bin",
+          "role": "model",
+          "bytes": 31561787,
+          "sha256": "aa0efa194b3dbd2da129ba0b8db8ef139126cb0914e57072f62061294746f1e2"
+        },
+        {
+          "path": "vocab.ruen.spm",
+          "role": "tokenizer",
+          "bytes": 952371,
+          "sha256": "de8af5f87e231ee4016cec4bb482e6b584cb1ca34dcb624fc7b8398f25bb35df"
+        },
+        {
+          "path": "lex.50.50.ruen.s2t.bin",
+          "role": "dict",
+          "bytes": 4397908,
+          "sha256": "c944e753f298bbdf6506388de7257fb48cbd12c83e2807e2c284fc323771895b"
+        }
+      ],
+      "languages": ["ru", "en"]
+    }
+  ]
+}

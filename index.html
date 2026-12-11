@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>marinPDF</title>
+    <meta
+      id="description"
+      name="description"
+      content="Локальный комбайн для работы с PDF: сборка, сжатие, распознавание, анонимизация и конвертация — без облаков."
+    />
+    <script>
+      // Тема и акцент — до первой отрисовки.
+      //
+      // React появится через сотню миллисекунд, а окно сначала белый лист:
+      // человек успевает увидеть светлую вспышку и решить, что программа
+      // «сломалась». Поэтому тему и свой акцент ставим здесь, из хранилища,
+      // ещё до того, как отрисовался первый кадр.
+      (() => {
+        try {
+          const raw = localStorage.getItem('marinpdf.settings.v1');
+          const saved = raw ? JSON.parse(raw) : null;
+          const theme = saved?.theme ?? 'system';
+          const dark =
+            theme === 'dark' ||
+            (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+          if (saved?.accentSource === 'custom' && saved.accent) {
+            document.documentElement.style.setProperty('--mp-accent', saved.accent);
+          }
+        } catch {
+          // Хранилище недоступно — останется тема по умолчанию.
+        }
+      })();
+    </script>
+    <script>
+      // Язык страницы и описание — из настроек.
+      //
+      // Язык известен раньше React: окно показывается через сотню миллисекунд,
+      // и к этому моменту атрибут `lang` уже должен быть правильным.
+      (() => {
+        try {
+          const raw = localStorage.getItem('marinpdf.settings.v2');
+          const saved = raw ? JSON.parse(raw) : null;
+          const choice = saved?.language;
+          const locale =
+            choice === 'ru'
+              ? 'ru'
+              : choice === 'en'
+                ? 'en'
+                : /^ru/i.test(navigator.language || '')
+                  ? 'ru'
+                  : 'en';
+          document.documentElement.lang = locale;
+          if (locale === 'en') {
+            const description = document.getElementById('description');
+            if (description) {
+              description.setAttribute(
+                'content',
+                'A local desktop toolkit for PDF work: assemble, compress, recognise, redact and convert — no cloud required.',
+              );
+            }
+          }
+        } catch {
+          // Хранилище недоступно — остаётся русский по умолчанию.
+        }
+      })();
+    </script>
+    <style>
+      /* Фон страницы — до прихода стилей.
+       *
+       * Собственные стили приложения лежат в `index.css`, и в сборке они
+       * подключаются отдельной ссылкой в голове страницы, то есть рисуются
+       * первыми. А при разработке их подставляет сам скрипт, отдельным
+       * запросом, — и окно успевает показаться белым листом. Здесь фон
+       * задан сразу и по теме, поэтому белой вспышки нет ни там, ни там.
+       * Значения — те же, что `--base` в `index.css`. */
+      html {
+        background: #141416;
+      }
+      html[data-theme='light'] {
+        background: #f1f1f4;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

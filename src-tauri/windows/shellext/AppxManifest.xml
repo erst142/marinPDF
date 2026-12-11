@@ -1,0 +1,275 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Манифест пакета для нового меню Проводника Windows 11.
+
+  Зачем он нужен: новое меню (правый щелчок без Shift) показывает только
+  команды, зарегистрированные через `IExplorerCommand` в пакете MSIX.
+  Классическое меню смотрит в реестр — там наш глагол, и он работает как
+  раньше. Поэтому пункт в новом меню требует пакета.
+
+  DLL лежит внутри пакета, и это не выбор вкуса, а требование: COM-сервер
+  пакета должен быть в пакете, а путь к нему в манифесте — относительный, от
+  корня пакета. Если DLL осталась снаружи (пакет «разреженный», с
+  `AllowExternalContent`), то COM получает относительный путь, не находит файл
+  и отвечает `0x80070003`, а оболочка молча пропускает пункт меню. Программу
+  запускает сам расширитель — путь к ней он берёт из реестра
+  (`Software\marinPDF\ProgramPath`).
+
+  Что здесь важно:
+    * `com:Class/@Id` и `desktop5:Verb/@Clsid` — один и тот же CLSID, и он же
+      стоит в коде (`CLSID` и `MERGE_CLSID` в `src-tauri/shellext/src/lib.rs`).
+      Расхождение — и оболочка не найдёт класс.
+    * `desktop5:ItemType/@Type` — расширения файлов, для которых пункт
+      показывается. Оболочка фильтрует по нему сама.
+    * `Path` у `com:Class` — путь к DLL внутри пакета.
+    * `Publisher` — ровно то, что стоит в сертификате подписи. Windows сверяет
+      их при установке и не примет пакет, если они разошлись.
+      Неподписанный пакет (с OID `OID.2.25.<число>=1` в издателе) Windows 11
+      берёт, но только для обычных приложений: пакет с COM-расширением оболочки
+      он не принимает — `0x80073D2B`. Поэтому пакет подписывается.
+
+  Версию проставляет `scripts/build-shellext.ps1`: Windows не обновляет пакет
+  с той же версией, а обновлять его нужно — в пакете лежит новая DLL.
+-->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  IgnorableNamespaces="uap uap10 rescap com desktop4 desktop5">
+
+  <Identity Name="marinPDFShellExt"
+    Publisher="CN=marinPDF"
+    Version="0.0.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>marinPDF</DisplayName>
+    <PublisherDisplayName>marinPDF</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Resources>
+    <Resource Language="ru-ru" />
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Capabilities>
+    <!-- Расширение оболочки живёт в своём процессе и зовёт программу. -->
+    <rescap:Capability Name="runFullTrust" />
+    <!-- Расширение ходит по файлам пользователя и запускает программу, а она
+         лежит рядом с программой, а не в пакете. -->
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Applications>
+    <Application Id="marinPDF"
+      uap10:TrustLevel="mediumIL"
+      uap10:RuntimeBehavior="win32App">
+
+      <uap:VisualElements AppListEntry="none"
+        DisplayName="marinPDF"
+        Description="Конвертация в PDF"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="marinPDF">
+              <com:Class Id="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146"
+                Path="marinpdf_shellext.dll"
+                ThreadingModel="STA" />
+              <!-- Пункт объединения — отдельный класс: у него другой заголовок
+                   и другое условие показа (нужно выделено не меньше двух
+                   файлов). Один CLSID на два пункта означал бы, что оболочка
+                   покажет только один из них. -->
+              <com:Class Id="9a41c6d8-3f27-4b85-a052-9e1d63c4087b"
+                Path="marinpdf_shellext.dll"
+                ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <!-- Конвертация: форматы Microsoft Office — все три семейства.
+                 Список повторяет `ops::explorer::OFFICE_EXTENSIONS` в ядре и
+                 `EXTENSIONS` в DLL: манифест — это данные, которые читает
+                 оболочка, и развести их нельзя. Тест в `explorer.rs` сверяет
+                 все три списка. -->
+            <desktop5:ItemType Type=".doc">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".docx">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".docm">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".dot">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".dotx">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".dotm">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".rtf">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".xls">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".xlsx">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".xlsm">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".xlsb">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".xlt">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".xltx">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".ppt">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".pptx">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".pptm">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".pps">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".ppsx">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".pot">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".potx">
+              <desktop5:Verb Id="marinPDFConvertToPDF"
+                Clsid="6f3b2a17-5c48-4d9e-8b21-7a0c5e3d9146" />
+            </desktop5:ItemType>
+
+            <!-- Объединение: расширений много, а пункт один, поэтому список
+                 расширений расписан здесь, а не выводится из одного места:
+                 манифест — это данные, которые читает оболочка. -->
+            <desktop5:ItemType Type=".pdf">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".docx">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".doc">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".docm">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".rtf">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".odt">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".txt">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".xlsx">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".xls">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".pptx">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".ppt">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+
+            <!-- Картинки: из выделенных снимков собирается один PDF. -->
+            <desktop5:ItemType Type=".jpg">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".jpeg">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".png">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".bmp">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".gif">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".tif">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".tiff">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".webp">
+              <desktop5:Verb Id="marinPDFMergeToPDF"
+                Clsid="9a41c6d8-3f27-4b85-a052-9e1d63c4087b" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>

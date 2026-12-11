@@ -1,0 +1,26 @@
+# Кодек JBIG2 без потерь: generic region и словарь символов с попиксельной
+# сверкой. Перенесён из evb-viewer (https://github.com/evb0110/evb-viewer),
+# каталог native/jbig2-codec, коммит 51d950ce68f9d23b4e012765dfdc66777c4e617f.
+# Исходники скопированы без изменений. Copyright (c) 2026 Eugene Barsky, MIT —
+# см. LICENSE. Часть `src/symbol.rs` выведена из jbig2enc (Copyright 2006
+# Google Inc.), Apache License 2.0 — см. LICENSE-APACHE и заголовок файла.
+#
+# Отдельный пакет, а не модуль ядра: как зависимость он попадает под
+# `[profile.dev.package."*"]` и оптимизируется даже в отладочной сборке, а
+# попиксельное арифметическое кодирование без оптимизации медленнее в разы.
+# Пустая `[workspace]` — как у twain-worker: свой корень, тесты кодека
+# запускаются `cargo test --manifest-path jbig2-codec/Cargo.toml`.
+
+[package]
+name = "jbig2-codec"
+version = "0.1.0"
+edition = "2021"
+license = "MIT AND Apache-2.0"
+rust-version = "1.89"
+publish = false
+
+[workspace]
+
+[dependencies]
+fax = "0.3"
+rayon = "1.12"
