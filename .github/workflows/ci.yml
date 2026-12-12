@@ -62,6 +62,10 @@ jobs:
 
       - name: Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          # 32-разрядная цель нужна посреднику TWAIN: устаревший диспетчер
+          # TWAIN_32.DLL существует только в 32-разрядном виде.
+          targets: i686-pc-windows-msvc
 
       - name: Кэш cargo
         uses: Swatinem/rust-cache@v2
@@ -76,6 +80,25 @@ jobs:
       # движок, не пойдут.
       - name: Библиотека PDFium
         run: npm run setup:pdfium
+
+      # `tauri.conf.json` объявляет ресурсами расширение оболочки и посредник
+      # TWAIN, а лежат они вне репозитория: их собирает установщик. Скрипт
+      # сборки Tauri требует, чтобы каждый объявленный ресурс был на месте, и
+      # без них сборка падает ещё до первого теста.
+      - name: Расширение оболочки (пакет MSIX)
+        shell: pwsh
+        run: |
+          # Расширение оболочки — COM-DLL, ей нужен `cl.exe`, поэтому
+          # окружение MSVC подтягивается вручную, как на машине сборки.
+          . .\scripts\msvc-env.ps1
+          $env:CARGO_TARGET_DIR = "$PWD\src-tauri\target"
+          # Отдельно и без `--offline`: так нужные крейты тянутся из сети.
+          # Скрипт собирает DLL повторно уже из кеша.
+          cargo build --manifest-path src-tauri\shellext\Cargo.toml --release -j 4
+          npm run build:shellext
+
+      - name: Посредник TWAIN (x86)
+        run: npm run build:twain
 
       - name: Тесты ядра
         shell: pwsh
