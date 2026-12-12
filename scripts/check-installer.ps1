@@ -69,6 +69,13 @@ ManifestDPIAwareness PerMonitorV2
 ; версия, и первый экран макета показал бы «Обновление 0.1.2 → 0.1.3».
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\marinPDF-mock"
 
+; Ключ с путём установки — тоже свой: настоящий marinPDF на машине стоит,
+; и его запись макет трогать не должен.
+!define MANUKEY "Software\marinpdfMock"
+!define MANUPRODUCTKEY "${MANUKEY}\${PRODUCTNAME}"
+
+!define ALLOWDOWNGRADES "true"
+
 ; Шапка страниц MUI2 — как в настоящем шаблоне: картинка и режим вписывания.
 !define MUI_HEADERIMAGE
 !define MUI_HEADERIMAGE_BITMAP "{{HEADER}}"
@@ -103,6 +110,10 @@ ${StrLoc}
 !macro SetLnkAppUserModelId path
 !macroend
 
+; Закрывать в макете нечего: программы у него нет.
+!macro CheckIfAppIsRunning executablePath productName
+!macroend
+
 ; Наш файл — по абсолютному пути, как это делает Tauri.
 !include "{{HOOKS}}"
 
@@ -116,6 +127,9 @@ RequestExecutionLevel user
 ; --- Страницы: те же, что в шаблоне ---
 ; Страницы выбора папки нет: папку выбирают на первом экране.
 !insertmacro MARINPDF_WELCOME_PAGE
+; Страницы прежней версии и её снятия — те же, что в настоящем шаблоне.
+!insertmacro MARINPDF_REINSTALL_PAGE
+!insertmacro MARINPDF_REMOVE_PAGE
 ; Тот же колбэк, что в настоящем шаблоне: строка этапа и шапка.
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW MarinPdfInstallShow
 !insertmacro MUI_PAGE_INSTFILES
@@ -164,6 +178,12 @@ Function un.SkipIfPassive
 FunctionEnd
 
 Section Install
+  ; Снятие прежней версии — первый этап, как в настоящем установщике.
+  ${If} $MP_REMOVE_OLD = 1
+    !insertmacro MARINPDF_STAGE "$(mpStageRemoveOld)"
+    Call MarinPdfRemoveOld
+  ${EndIf}
+
   ; Заглушка вместо файлов приложения.
   SetOutPath "$INSTDIR"
   ; Те же вызовы этапов, что в настоящем установщике: макет должен
@@ -173,18 +193,36 @@ Section Install
   ; видеть — без неё снимок ловит переход на следующий экран.
   Sleep 3000
   File /oname=marinpdf-mock.txt "{{README}}"
+  ; Файл с именем программы: на нём проверяется, что прежняя версия
+  ; действительно снята — снятие ищет его и ругается, если он остался.
+  File /oname=marinpdf.exe "{{README}}"
   !insertmacro MARINPDF_STAGE "$(mpStageDone)"
   ; Деинсталлятор нужен макету: его экран удаления мы проверяем.
   WriteUninstaller "$INSTDIR\uninstall.exe"
+
+  ; Записи о прежней установке: по ним второй запуск макета увидит, что
+  ; marinPDF уже стоит, и покажет свои страницы.
+  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
+  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "0.1.2"
+  WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
 SectionEnd
 
 Section Uninstall
-  ; Макет удаляет только свой файл — настоящую установку не трогаем.
+  ; Макет удаляет только свои файлы — настоящую установку не трогаем.
   Delete "$INSTDIR\marinpdf-mock.txt"
+  Delete "$INSTDIR\marinpdf.exe"
   RMDir "$INSTDIR"
+  DeleteRegKey SHCTX "${UNINSTKEY}"
+  DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
   ${If} $DeleteAppDataCheckboxState = 1
     RMDir /r "$APPDATA\marinPDF-mock"
   ${EndIf}
+
+  ; Метка: деинсталлятор отработал. Её смотрит проверка второго запуска —
+  ; по ней видно, что прежняя версия была снята по-настоящему.
+  FileOpen $0 "$TEMP\marinpdf-mock-uninstalled.txt" "w"
+  FileWrite $0 "removed"
+  FileClose $0
 SectionEnd
 '@
 
@@ -336,7 +374,7 @@ function Save-Window([string]$Path, $Window) {
     [void][MarinPdf.Win]::GetWindowRect($h, [ref]$rect)
     $w = $rect.Right - $rect.Left
     $ht = $rect.Bottom - $rect.Top
-    if ($w -le 0 -or $ht -le 0) { return $false }
+    if ($w -le 0 -or $ht -le 0) { return 0 }
     $bmp = New-Object System.Drawing.Bitmap $w, $ht
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $hdc = $g.GetHdc()
@@ -344,8 +382,34 @@ function Save-Window([string]$Path, $Window) {
     $g.ReleaseHdc($hdc)
     $g.Dispose()
     $bmp.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+    # Средняя яркость кадра: у окна, которое ещё не нарисовано, она
+    # близка к нулю. По ней видно, что снимок не удался.
+    $sum = 0.0
+    $count = 0
+    for ($y = 0; $y -lt $ht; $y += 8) {
+        for ($x = 0; $x -lt $w; $x += 8) {
+            $c = $bmp.GetPixel($x, $y)
+            $sum += (0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B)
+            $count++
+        }
+    }
     $bmp.Dispose()
-    return $true
+    if ($count -eq 0) { return 0 }
+    return [int]($sum / $count)
+}
+
+# Снимок с проверкой: окно во время установки иногда остаётся
+# непрорисованным, и PrintWindow даёт чёрный прямоугольник. Тогда ждём
+# и снимаем снова.
+function Save-WindowLive([string]$Path, $Window) {
+    for ($i = 0; $i -lt 6; $i++) {
+        $h = [IntPtr]$Window.Current.NativeWindowHandle
+        Redraw-Hwnd $h
+        $bright = Save-Window $Path $Window
+        if ($bright -gt 12) { return $true }
+        Start-Sleep -Milliseconds 400
+    }
+    return $false
 }
 
 # То же, но по ручке окна: так снимаем окно чужого процесса.
@@ -402,17 +466,15 @@ if (-not $win) { Write-Host 'x okno maketa ne pokazalos' -ForegroundColor Red; S
 
 Start-Sleep -Milliseconds 700
 Redraw-Hwnd ([IntPtr]$win.Current.NativeWindowHandle)
-Save-Window (Join-Path $Work "01-welcome$Suffix.png") $win | Out-Null
+Save-WindowLive (Join-Path $Work "01-welcome$Suffix.png") $win | Out-Null
 Write-Host 'v: snimok 01-welcome.png' -ForegroundColor Green
 
 Invoke-Button $win @('Установить', 'Install', 'Обновить', 'Update', 'Переустановить', 'Reinstall') | Out-Null
 # Снимок берём, пока идёт установка: в конце секции NSIS пересоздаёт
 # внутренний диалог MUI2, и строка этапа на нём исчезает.
 Start-Sleep -Milliseconds 700
-Focus-Window $win $proc.Id
-Start-Sleep -Milliseconds 150
 Redraw-Hwnd ([IntPtr]$win.Current.NativeWindowHandle)
-Save-Window (Join-Path $Work "02-installing$Suffix.png") $win | Out-Null
+Save-WindowLive (Join-Path $Work "02-installing$Suffix.png") $win | Out-Null
 Write-Host 'v: snimok 02-installing.png' -ForegroundColor Green
 
 # Кнопка «Готово» появляется на следующем экране — ждём конца установки.
@@ -438,11 +500,80 @@ Start-Sleep -Milliseconds 900
 Focus-Window $win $proc.Id
 Start-Sleep -Milliseconds 500
 Redraw-Hwnd ([IntPtr]$win.Current.NativeWindowHandle)
-Save-Window (Join-Path $Work "03-finish$Suffix.png") $win | Out-Null
+Save-WindowLive (Join-Path $Work "03-finish$Suffix.png") $win | Out-Null
 Write-Host 'v: snimok 03-finish.png' -ForegroundColor Green
 
 # Установщик должен дописать деинсталлятор и закрыться.
 $proc.WaitForExit(20000) | Out-Null
+
+# --- Вторая запуск: прежняя версия и её снятие -------------------------
+#
+# Макет запускают ещё раз: на машине уже стоит marinPDF, и установщик
+# показывает свои страницы — «уже установлено» и «удаление старой версии».
+# Снятие прежней версии должно пройти: метка в $TEMP означает, что
+# деинсталлятор отработал, а страница установки дошла до конца.
+$mockDir = Join-Path $env:LOCALAPPDATA 'marinPDF-mock'
+$marker = Join-Path $env:TEMP 'marinpdf-mock-uninstalled.txt'
+Remove-Item $marker -ErrorAction SilentlyContinue
+
+$proc2 = Start-Process -FilePath $exe -PassThru
+$win2 = $null
+$deadline = (Get-Date).AddSeconds(25)
+while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 400
+    $win2 = Get-AppWindow $proc2.Id
+    if ($win2) { break }
+}
+if (-not $win2) { Write-Host 'x okno vtorogo zapuska ne pokazalos' -ForegroundColor Red; Stop-Process -Id $proc2.Id -Force; exit 1 }
+
+Start-Sleep -Milliseconds 700
+Focus-Window $win2 $proc2.Id
+Start-Sleep -Milliseconds 200
+Redraw-Hwnd ([IntPtr]$win2.Current.NativeWindowHandle)
+Save-WindowLive (Join-Path $Work "05-update-welcome$Suffix.png") $win2 | Out-Null
+Write-Host 'v: snimok 05-update-welcome.png' -ForegroundColor Green
+
+# «Обновить» — дальше страница «уже установлено».
+Invoke-Button $win2 @('Обновить', 'Update') | Out-Null
+Start-Sleep -Milliseconds 900
+Focus-Window $win2 $proc2.Id
+Start-Sleep -Milliseconds 200
+Redraw-Hwnd ([IntPtr]$win2.Current.NativeWindowHandle)
+Save-WindowLive (Join-Path $Work "06-already-installed$Suffix.png") $win2 | Out-Null
+Write-Host 'v: snimok 06-already-installed.png' -ForegroundColor Green
+
+# «Далее» — экран снятия прежней версии. Своя кнопка называется «Next»,
+# штатная MUI2 — «Next >»: ищем обе.
+Invoke-Button $win2 @('Далее', 'Next', 'Next >') | Out-Null
+Start-Sleep -Milliseconds 900
+Focus-Window $win2 $proc2.Id
+Start-Sleep -Milliseconds 200
+Redraw-Hwnd ([IntPtr]$win2.Current.NativeWindowHandle)
+Save-WindowLive (Join-Path $Work "07-remove-old$Suffix.png") $win2 | Out-Null
+Write-Host 'v: snimok 07-remove-old.png' -ForegroundColor Green
+
+# «Удалить» — снятие прежней версии и установка.
+Invoke-Button $win2 @('Удалить', 'Uninstall') | Out-Null
+Start-Sleep -Milliseconds 4000
+Focus-Window $win2 $proc2.Id
+Start-Sleep -Milliseconds 200
+Redraw-Hwnd ([IntPtr]$win2.Current.NativeWindowHandle)
+Save-WindowLive (Join-Path $Work "08-removing$Suffix.png") $win2 | Out-Null
+Write-Host 'v: snimok 08-removing.png' -ForegroundColor Green
+
+Stop-Process -Id $proc2.Id -Force -ErrorAction SilentlyContinue
+
+if (-not (Test-Path $marker)) {
+    Write-Host 'x prezhnyaya versiya ne snyata: dezinstallyator ne ot Rabotal' -ForegroundColor Red
+    exit 1
+}
+Write-Host 'v: prezhnyaya versiya snyata' -ForegroundColor Green
+if (Test-Path (Join-Path $mockDir 'marinpdf.exe')) {
+    Write-Host 'v: novaya versiya ustanovlena posle snyatiya' -ForegroundColor Green
+} else {
+    Write-Host 'x posle snyatiya novaya versiya ne ustanovlena' -ForegroundColor Red
+    exit 1
+}
 
 # --- Экран удаления --------------------------------------------------------
 #

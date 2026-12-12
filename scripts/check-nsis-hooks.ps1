@@ -70,14 +70,30 @@ $script = @"
 ; Ключ реестра установки: его читает экран приветствия, когда проверяет,
 ; что на машине уже стоит. В настоящей сборке его задаёт Tauri.
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\marinPDF"
+; Ключ с путём установки и издатель: их читает страница «уже установлено».
+!define MANUKEY "Software\marinpdf"
+!define MANUPRODUCTKEY "${MANUKEY}\${PRODUCTNAME}"
+!define MANUFACTURER "marinpdf"
+!define ALLOWDOWNGRADES "true"
+; Переменные шаблона Tauri's: страница прежней версии их читает.
+Var PassiveMode
+Var UpdateMode
+Var WixMode
 !addplugindir "$Plugins"
 !include MUI2.nsh
+; Поиск прежней установки WiX сравнивает строки без учёта регистра.
+!include StrFunc.nsh
+`${StrCase}
+`${StrLoc}
 !insertmacro MUI_LANGUAGE "Russian"
 !include "$LangRu"
 !macro UPDATEFILEASSOC
 !macroend
 ; Tauri кладёт этот макрос в utils.nsh — в тесте его заменяет заглушка.
 !macro SetLnkAppUserModelId path
+!macroend
+; И этот тоже: закрывать в проверке нечего.
+!macro CheckIfAppIsRunning executablePath productName
 !macroend
 
 !include "$Hooks"

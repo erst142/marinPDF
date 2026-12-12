@@ -234,6 +234,10 @@
 !define MP_SIZE_TITLE 16
 !define MP_SIZE_PATH  9
 
+; Заголовок страницы рисует MUI2 в полосе шапки, и полоса низкая: наш
+; заголовок (16 pt) в ней обрезался. У заголовка свой кегль — 12 pt.
+!define MP_SIZE_HEADER 12
+
 ; Страницы MUI2: белый фон и наш текст вместо системных.
 ; /redef — потому что MUI2 задаёт эти значения в своём nsisconf.nsh, и
 ; повторное определение без него останавливает сборку.
@@ -250,6 +254,7 @@
 Var MP_FontUI
 Var MP_FontTitle
 Var MP_FontPath
+Var MP_FontHeader
 Var MP_RUN_AFTER
 Var MP_DESKTOP
 Var MP_SHELLEXT
@@ -257,6 +262,16 @@ Var MP_DEFAULTPDF
 Var MP_PATH
 Var MP_OLD_VERSION
 Var MP_INSTALL_MODE
+
+; Старая версия: её снимаем перед установкой.
+;
+; MP_REMOVE_OLD — снимать или нет (решение человека на странице «уже
+; установлено»), MP_OLD_VER — версия старой версии, MP_OLD_DIR — папка,
+; MP_REMOVE_LINE — готовая строка «Будет удалена версия 0.1.4».
+Var MP_REMOVE_OLD
+Var MP_OLD_VER
+Var MP_OLD_DIR
+Var MP_REMOVE_LINE
 
 ; Ручки элементов своих экранов.
 ;
@@ -273,6 +288,54 @@ Var MP_PATH_LABEL
 Var MP_STAGE_DLG
 Var MP_STAGE_LABEL
 Var MP_STAGE_TEXT
+
+; --- Шрифты ---------------------------------------------------------------
+
+; Шрифты создаются один раз на весь мастер: страницы идут по очереди, а
+; шрифт нужен и нашим экранам, и окну MUI2. CreateFont на каждой странице
+; оставлял бы после себя лишние дескрипторы GDI.
+;
+; Это макросы, а не функции: ими пользуются и установщик, и деинсталлятор,
+; а функция деинсталлятора может звать только un.-функции.
+;
+; Handle шрифта появляется только во время работы, поэтому назначить его
+; элементу можно SendMessage'ом, а макросом при сборке — нельзя.
+!macro MP_CreateFonts
+  ${If} $MP_FontUI = 0
+    CreateFont $MP_FontUI "${MP_FONT}" "${MP_SIZE_UI}" "400"
+  ${EndIf}
+  ${If} $MP_FontTitle = 0
+    CreateFont $MP_FontTitle "${MP_FONT_SEMI}" "${MP_SIZE_TITLE}" "400"
+  ${EndIf}
+  ${If} $MP_FontPath = 0
+    CreateFont $MP_FontPath "${MP_FONT}" "${MP_SIZE_PATH}" "400"
+  ${EndIf}
+  ${If} $MP_FontHeader = 0
+    CreateFont $MP_FontHeader "${MP_FONT_SEMI}" "${MP_SIZE_HEADER}" "400"
+  ${EndIf}
+!macroend
+
+; Шрифт окна MUI2: заголовок страницы и кнопки мастера.
+;
+; Заголовок и кнопки рисуют modern.exe и ядро NSIS — своими системными
+; шрифтами. Рядом с нашими экранами они выглядели как чужой мастер, и
+; человек решал, что перед ним не тот установщик.
+;
+; Это обычные элементы окна, а не рисунок, — шрифт им назначается SendMessage'ом.
+!macro MP_ApplyChromeFonts
+  ${If} $mui.Header.Text != 0
+    SendMessage $mui.Header.Text ${WM_SETFONT} $MP_FontHeader 0
+  ${EndIf}
+  ${If} $mui.Button.Next != 0
+    SendMessage $mui.Button.Next ${WM_SETFONT} $MP_FontUI 0
+  ${EndIf}
+  ${If} $mui.Button.Back != 0
+    SendMessage $mui.Button.Back ${WM_SETFONT} $MP_FontUI 0
+  ${EndIf}
+  ${If} $mui.Button.Cancel != 0
+    SendMessage $mui.Button.Cancel ${WM_SETFONT} $MP_FontUI 0
+  ${EndIf}
+!macroend
 
 ; Макрос SetLnkAppUserModelId приходит из utils.nsh, который кладёт Tauri.
 ; Заглушки здесь нет намеренно: макросы NSIS не видны через !ifndef, и
@@ -360,6 +423,9 @@ Function MarinPdfInstallShow
   ; состояние говорит строка этапа, а не подпись под заголовком.
   SendMessage $mui.Header.Text ${WM_SETTEXT} 0 "STR:$(mpInstalling)"
   ShowWindow $mui.Header.SubText ${SW_HIDE}
+
+  ; Шрифт заголовка и кнопок — наш: MUI2 рисует их системным шрифтом.
+  !insertmacro MP_ApplyChromeFonts
 
   ; Внутренний диалог и его элементы.
   Call MarinPdfStageDialog
@@ -475,10 +541,15 @@ Function MarinPdfStageCreate
   System::Call 'user32::CreateWindowExW(i 0, w "Static", w "", i 0x40000000, i r2, i r3, i r4, i r5, p r6, i 0, i 0, i 0) i .s'
   Pop $0
 
-  ; Шрифт намеренно не переносим из штатной надписи: она живёт в другом
-  ; процессе (modern.exe), и переданный оттуда шрифт надпись не рисует —
-  ; строка выходит пустой. Системный шрифт по умолчанию здесь тот же.
+  ; Шрифт у надписи — наш: системный рядом с нашими экранами выглядел
+  ; как чужой.
+  ;
+  ; Шрифт штатной надписи перенести нельзя: она живёт в другом процессе
+  ; (modern.exe), и переданный оттуда шрифт надпись не рисует — строка
+  ; выходит пустой. Свой handle живёт в нашем процессе, и надпись его
+  ; рисует.
   SendMessage $0 ${WM_SETTEXT} 0 "STR:$MP_STAGE_TEXT"
+  SendMessage $0 ${WM_SETFONT} $MP_FontUI 0
   ShowWindow $0 ${SW_NORMAL}
 
   StrCpy $MP_STAGE_LABEL $0
@@ -568,9 +639,7 @@ Function MarinPdfWelcomeCreate
   InitPluginsDir
   File "/oname=$PLUGINSDIR\mp-sidebar.bmp" "${SIDEBARIMAGE}"
 
-  CreateFont $MP_FontUI "${MP_FONT}" "${MP_SIZE_UI}" "400"
-  CreateFont $MP_FontTitle "${MP_FONT_SEMI}" "${MP_SIZE_TITLE}" "400"
-  CreateFont $MP_FontPath "${MP_FONT}" "${MP_SIZE_PATH}" "400"
+  !insertmacro MP_CreateFonts
 
   nsDialogs::Create 1044
   Pop $0
@@ -586,6 +655,9 @@ Function MarinPdfWelcomeCreate
   !insertmacro MP_SetButtonText $mui.Button.Next $(mpNextButton)
   !insertmacro MP_SetButtonText $mui.Button.Back $(mpBackButton)
   !insertmacro MP_SetButtonText $mui.Button.Cancel $(mpCancelButton)
+
+  ; Кнопки мастера рисует ядро NSIS — системным шрифтом.
+  !insertmacro MP_ApplyChromeFonts
 
   ; Что уже стоит на машине: от этого зависит заголовок и надпись на кнопке.
   ; Режимы: 0 — обычная установка, 1 — обновление, 2 — переустановка.
@@ -738,8 +810,7 @@ Function MarinPdfFinishCreate
   InitPluginsDir
   File "/oname=$PLUGINSDIR\mp-sidebar.bmp" "${SIDEBARIMAGE}"
 
-  CreateFont $MP_FontUI "${MP_FONT}" "${MP_SIZE_UI}" "400"
-  CreateFont $MP_FontTitle "${MP_FONT_SEMI}" "${MP_SIZE_TITLE}" "400"
+  !insertmacro MP_CreateFonts
 
   nsDialogs::Create 1044
   Pop $0
@@ -769,6 +840,9 @@ Function MarinPdfFinishCreate
   !insertmacro MP_SetButtonText $mui.Button.Next $(mpFinishButton)
   ShowWindow $mui.Button.Back ${SW_HIDE}
   ShowWindow $mui.Button.Cancel ${SW_HIDE}
+
+  ; Кнопки мастера рисует ядро NSIS — системным шрифтом.
+  !insertmacro MP_ApplyChromeFonts
 
   Call MarinPdfLoadFullWindow
   nsDialogs::Show
@@ -834,9 +908,7 @@ Function un.MarinPdfUninstallCreate
   InitPluginsDir
   File "/oname=$PLUGINSDIR\mp-sidebar.bmp" "${SIDEBARIMAGE}"
 
-  CreateFont $MP_FontUI "${MP_FONT}" "${MP_SIZE_UI}" "400"
-  CreateFont $MP_FontTitle "${MP_FONT_SEMI}" "${MP_SIZE_TITLE}" "400"
-  CreateFont $MP_FontPath "${MP_FONT}" "${MP_SIZE_PATH}" "400"
+  !insertmacro MP_CreateFonts
 
   nsDialogs::Create 1044
   Pop $0
@@ -850,6 +922,9 @@ Function un.MarinPdfUninstallCreate
   ; Кнопки мастера MUI2 в системной локализации — переводим и здесь.
   !insertmacro MP_SetButtonText $mui.Button.Next $(mpUninstallButton)
   !insertmacro MP_SetButtonText $mui.Button.Cancel $(mpCancelButton)
+
+  ; Кнопки мастера рисует ядро NSIS — системным шрифтом.
+  !insertmacro MP_ApplyChromeFonts
 
   !insertmacro MP_Label $1 ${MP_TEXT_X} 16 303 26 "$(mpUninstallTitle)" "${MP_TEXT}" "${MP_BG}"
   SendMessage $1 ${WM_SETFONT} $MP_FontTitle 0
@@ -897,5 +972,387 @@ Function un.MarinPdfUninstallLeave
     StrCpy $DeleteAppDataCheckboxState 1
   ${Else}
     StrCpy $DeleteAppDataCheckboxState 0
+  ${EndIf}
+FunctionEnd
+
+; --- Страницы прежней версии и её снятия -----------------------------------
+
+; Страница «уже установлено» ------------------------------------------------
+;
+; Штатная страница Tauri's — серая, шрифтом ядра NSIS, и рядом с нашими
+; экранами она выглядит как чужой мастер. Рисуем свою: та же панель с
+; логотипом, что и на первом экране, и наш шрифт.
+;
+; Логику (поиск прежней установки, сравнение версий, переход с установки
+; WiX) взяли у шаблона Tauri's — она верная, а экран у нас свой. Страница
+; живёт здесь, а не в шаблоне, по двум причинам: шаблон Tauri — его файл
+; (у нас своя копия), и макет установщика проверяет страницу, не собирая
+; Rust; для этого страница должна быть в общем файле.
+Var ReinstallPageCheck
+Var MP_VER_CMP
+Var MP_ALREADY_LINE
+
+!macro MARINPDF_REINSTALL_PAGE
+  PageEx custom
+    PageCallbacks MarinPdfReinstallCreate MarinPdfReinstallLeave
+  PageExEnd
+!macroend
+
+; Прежняя установка WiX: у неё свой деинсталлятор (MSI), и его надо снять.
+;
+; Шаблон ищет по имени и издателю: ключ с тем же именем, но поставленный
+; не нашим установщиком, человек всё равно увидит вопрос об удалении и
+; сможет отказаться.
+Function MarinPdfFindWixInstall
+  StrCpy $R6 ""
+  StrCpy $0 0
+  wix_loop:
+    EnumRegKey $1 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" $0
+    StrCmp $1 "" wix_loop_done ; Exit loop if there is no more keys to loop on
+    IntOp $0 $0 + 1
+    ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "DisplayName"
+    ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "Publisher"
+    StrCmp "$R0$R1" "${PRODUCTNAME}${MANUFACTURER}" 0 wix_loop
+    ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "UninstallString"
+    ${StrCase} $R1 $R0 "L"
+    ${StrLoc} $R0 $R1 "msiexec" ">"
+    StrCmp $R0 0 0 wix_loop_done
+    StrCpy $R6 "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1"
+  wix_loop_done:
+FunctionEnd
+
+; Страница «уже установлено»: создание.
+Function MarinPdfReinstallCreate
+  ; Прежняя установка WiX — её надо снять своей.
+  Call MarinPdfFindWixInstall
+  ${If} $R6 != ""
+    StrCpy $WixMode 1
+    Goto compare_version
+  ${EndIf}
+
+  ; Прежней установки нет — страница не нужна.
+  ReadRegStr $R0 SHCTX "${UNINSTKEY}" ""
+  ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
+  ${IfThen} "$R0$R1" == "" ${|} Abort ${|}
+
+  ; Сравниваем версии: от ответа зависит, что мы предлагаем.
+  compare_version:
+  StrCpy $R4 "$(older)"
+  ${If} $WixMode = 1
+    ReadRegStr $R0 HKLM "$R6" "DisplayVersion"
+  ${Else}
+    ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
+  ${EndIf}
+  ${IfThen} $R0 == "" ${|} StrCpy $R4 "$(unknown)" ${|}
+
+  ; Версия, которая стоит на машине: она понадобится на экране удаления.
+  StrCpy $MP_OLD_VER $R0
+
+  nsis_tauri_utils::SemverCompare "${VERSION}" $R0
+  Pop $R0
+
+  ; Результат сравнения читает страница ухода — сохраняем: рисование
+  ; экрана затирает регистры.
+  StrCpy $MP_VER_CMP $R0
+
+  ; Что предлагаем: снять прежнюю версию или оставить её.
+  ${If} $R0 = 0
+    StrCpy $R2 "$(mpReinstallOver)"
+    StrCpy $R3 "$(uninstallApp)"
+  ${ElseIf} $R0 = 1
+    StrCpy $R2 "$(uninstallBeforeInstalling)"
+    StrCpy $R3 "$(dontUninstall)"
+  ${ElseIf} $R0 = -1
+    StrCpy $R2 "$(uninstallBeforeInstalling)"
+    !if "${ALLOWDOWNGRADES}" == "true"
+      StrCpy $R3 "$(dontUninstall)"
+    !else
+      StrCpy $R3 "$(dontUninstallDowngrade)"
+    !endif
+  ${Else}
+    Abort
+  ${EndIf}
+
+  ; В тихом режиме страницы нет: решение принимаем без вопросов.
+  ${If} $PassiveMode = 1
+    Call MarinPdfReinstallLeave
+  ${Else}
+    !insertmacro MP_CreateFonts
+
+    ; Про прежнюю версию — одной строкой, с номером версии.
+    nsis_tauri_utils::StrReplace "$(mpAlreadyLine)" "{version}" "$MP_OLD_VER"
+    Pop $MP_ALREADY_LINE
+
+    nsDialogs::Create 1044
+    Pop $4
+    ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
+    SetCtlColors $4 "" "${MP_BG}"
+
+    !insertmacro MP_DrawSidebar
+
+    !insertmacro MP_SetButtonText $mui.Button.Next $(mpNextButton)
+    !insertmacro MP_SetButtonText $mui.Button.Back $(mpBackButton)
+    !insertmacro MP_SetButtonText $mui.Button.Cancel $(mpCancelButton)
+
+    ; Кнопки мастера рисует ядро NSIS — системным шрифтом.
+    !insertmacro MP_ApplyChromeFonts
+
+    !insertmacro MP_Label $5 ${MP_TEXT_X} 16 303 26 "$(mpAlreadyTitle)" "${MP_TEXT}" "${MP_BG}"
+    SendMessage $5 ${WM_SETFONT} $MP_FontTitle 0
+    !insertmacro MP_Label $6 ${MP_TEXT_X} 46 303 40 "$MP_ALREADY_LINE" "${MP_MUTED}" "${MP_BG}"
+    SendMessage $6 ${WM_SETFONT} $MP_FontUI 0
+
+    ; Радиокнопки: их состояние читает страница ухода.
+    ${NSD_CreateRadioButton} ${MP_TEXT_X} 100 303 12 $R2
+    Pop $R2
+    SendMessage $R2 ${WM_SETFONT} $MP_FontUI 0
+    SetCtlColors $R2 "" "${MP_BG}"
+    ${NSD_OnClick} $R2 MarinPdfReinstallUpdateSelection
+
+    ${NSD_CreateRadioButton} ${MP_TEXT_X} 126 303 12 $R3
+    Pop $R3
+    SendMessage $R3 ${WM_SETFONT} $MP_FontUI 0
+    SetCtlColors $R3 "" "${MP_BG}"
+    !if "${ALLOWDOWNGRADES}" == "false"
+      ${IfThen} $MP_VER_CMP = -1 ${|} EnableWindow $R3 0 ${|}
+    !endif
+    ${NSD_OnClick} $R3 MarinPdfReinstallUpdateSelection
+
+    ; Помеченная кнопка — та, что была выбрана в прошлый раз.
+    ${If} $ReinstallPageCheck <> 2
+      SendMessage $R2 ${BM_SETCHECK} ${BST_CHECKED} 0
+    ${Else}
+      SendMessage $R3 ${BM_SETCHECK} ${BST_CHECKED} 0
+    ${EndIf}
+
+    !insertmacro MP_Label $7 ${MP_TEXT_X} 228 303 16 "$(mpCopyright)" "${MP_MUTED}" "${MP_BG}"
+    SendMessage $7 ${WM_SETFONT} $MP_FontPath 0
+
+    ; Шапку MUI2 прячем — свой экран занимает всю страницу.
+    Call MarinPdfLoadFullWindow
+    nsDialogs::Show
+    Call MarinPdfUnloadFullWindow
+  ${EndIf}
+FunctionEnd
+
+; Отметка на радиокнопке: какую выбрали.
+Function MarinPdfReinstallUpdateSelection
+  ${NSD_GetState} $R2 $R1
+  ${If} $R1 == ${BST_CHECKED}
+    StrCpy $ReinstallPageCheck 1
+  ${Else}
+    StrCpy $ReinstallPageCheck 2
+  ${EndIf}
+FunctionEnd
+
+; Страница «уже установлено»: уход со страницы.
+Function MarinPdfReinstallLeave
+  ; Установка WiX: снимаем её деинсталлятором MSI.
+  ${If} $WixMode = 1
+    Goto reinst_uninstall
+  ${EndIf}
+
+  ; В режиме обновления ставим поверх: снятием занимается обновлятор.
+  ${If} $UpdateMode = 1
+    Goto reinst_done
+  ${EndIf}
+
+  ; В тихом режиме спрашивать некого: снимаем прежнюю версию.
+  ${If} $PassiveMode = 1
+    Goto reinst_uninstall
+  ${EndIf}
+
+  ${NSD_GetState} $R2 $R1
+
+  ; $MP_VER_CMP: 0 — та же версия, 1 — обновление, -1 — откат.
+  ; $R1: 1 — выбрали первый пункт, 0 — второй.
+  ${If} $MP_VER_CMP = 0
+    ${If} $R1 = 1
+      Goto reinst_done
+    ${Else}
+      Goto reinst_uninstall
+    ${EndIf}
+  ${ElseIf} $MP_VER_CMP = 1
+    ${If} $R1 = 1
+      Goto reinst_uninstall
+    ${Else}
+      Goto reinst_done
+    ${EndIf}
+  ${ElseIf} $MP_VER_CMP = -1
+    ${If} $R1 = 1
+      Goto reinst_uninstall
+    ${Else}
+      Goto reinst_done
+    ${EndIf}
+  ${EndIf}
+
+  reinst_uninstall:
+    ${If} $WixMode = 1
+      ; Установка WiX: деинсталлятор у неё свой, тихий вызов NSIS-деинсталлятора
+      ; тут не годится.
+      HideWindow
+      ClearErrors
+      !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+      ReadRegStr $R1 HKLM "$R6" "UninstallString"
+      ExecWait '$R1' $0
+      BringToFront
+      ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|}
+      ${If} $0 <> 0
+        ; 1602 — человек закрыл окно установщика MSI: возвращаемся на страницу.
+        ${If} $0 = 1602
+          Abort
+        ${EndIf}
+        MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
+        Abort
+      ${EndIf}
+      Goto reinst_done
+    ${EndIf}
+
+    ; Прежняя версия NSIS: решение запоминаем, а снимает её установка —
+    ; первым её этапом. Перед этим показываем свой экран удаления: человек
+    ; видит, что именно исчезнет и куда.
+    StrCpy $MP_REMOVE_OLD 1
+    ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+    StrCpy $MP_OLD_DIR $4
+  reinst_done:
+FunctionEnd
+
+; Экран «Удаление старой версии» ---------------------------------------------
+;
+; Снимать старую версию — отдельным экраном, а не молча.
+;
+; Раньше установщик звал деинсталлятор прошлой версии тихо, и человек видел
+; только как начинается распаковка: было не видно, что старая версия вообще
+; уходит, и казалось, что «удалить перед установкой» не сработало.
+;
+; Теперь перед снятием показываем этот экран — тот же, что у деинсталлятора,
+; и с тем же шрифтом. Само снятие делает установка, первым её этапом: там
+; человек видит полосу прогресса и строку этапа.
+;
+; Экран показываем только когда человек выбрал «удалить перед установкой»:
+; иначе снятие не нужно, и страница пропускается.
+!macro MARINPDF_REMOVE_PAGE
+  PageEx custom
+    PageCallbacks MarinPdfRemoveCreate MarinPdfRemoveLeave
+  PageExEnd
+!macroend
+
+; Экран снятия старой версии: создание.
+Function MarinPdfRemoveCreate
+  ; Экран нужен только когда старую версию снимаем.
+  ${If} $MP_REMOVE_OLD != 1
+    Abort
+  ${EndIf}
+
+  ; В тихом режиме экрана нет: ставить должны без вопросов.
+  ${If} $PassiveMode = 1
+    Abort
+  ${EndIf}
+
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\mp-sidebar.bmp" "${SIDEBARIMAGE}"
+
+  !insertmacro MP_CreateFonts
+
+  nsDialogs::Create 1044
+  Pop $0
+  ${If} $(^RTL) = 1
+    nsDialogs::SetRTL $(^RTL)
+  ${EndIf}
+  SetCtlColors $0 "" "${MP_BG}"
+
+  !insertmacro MP_DrawSidebar
+
+  !insertmacro MP_SetButtonText $mui.Button.Next $(mpUninstallButton)
+  !insertmacro MP_SetButtonText $mui.Button.Back $(mpBackButton)
+  !insertmacro MP_SetButtonText $mui.Button.Cancel $(mpCancelButton)
+
+  ; Кнопки мастера рисует ядро NSIS — системным шрифтом.
+  !insertmacro MP_ApplyChromeFonts
+
+  ; Версия, которую снимаем. Если версия неизвестна (в реестре её нет) —
+  ; надпись без номера.
+  ${If} $MP_OLD_VER != ""
+    nsis_tauri_utils::StrReplace "$(mpRemoveOldVersion)" "{version}" "$MP_OLD_VER"
+    Pop $MP_REMOVE_LINE
+  ${Else}
+    StrCpy $MP_REMOVE_LINE "$(mpRemoveOldVersionUnknown)"
+  ${EndIf}
+
+  !insertmacro MP_Label $1 ${MP_TEXT_X} 16 303 26 "$(mpRemoveOldTitle)" "${MP_TEXT}" "${MP_BG}"
+  SendMessage $1 ${WM_SETFONT} $MP_FontTitle 0
+  !insertmacro MP_Label $2 ${MP_TEXT_X} 46 303 18 "$MP_REMOVE_LINE" "${MP_TEXT}" "${MP_BG}"
+  SendMessage $2 ${WM_SETFONT} $MP_FontUI 0
+  !insertmacro MP_Label $3 ${MP_TEXT_X} 72 303 36 "$(mpRemoveOldTop)" "${MP_MUTED}" "${MP_BG}"
+  SendMessage $3 ${WM_SETFONT} $MP_FontUI 0
+  !insertmacro MP_Label $4 ${MP_TEXT_X} 116 303 16 "$(mpUninstallWhere)" "${MP_MUTED}" "${MP_BG}"
+  SendMessage $4 ${WM_SETFONT} $MP_FontPath 0
+  !insertmacro MP_Label $5 ${MP_TEXT_X} 134 303 18 "$MP_OLD_DIR" "${MP_TEXT}" "${MP_BG}"
+  SendMessage $5 ${WM_SETFONT} $MP_FontPath 0
+  !insertmacro MP_Label $6 ${MP_TEXT_X} 162 303 36 "$(mpRemoveOldKeep)" "${MP_MUTED}" "${MP_BG}"
+  SendMessage $6 ${WM_SETFONT} $MP_FontUI 0
+
+  !insertmacro MP_Label $7 ${MP_TEXT_X} 228 303 16 "$(mpCopyright)" "${MP_MUTED}" "${MP_BG}"
+  SendMessage $7 ${WM_SETFONT} $MP_FontPath 0
+
+  ; Шапку MUI2 прячем — свой экран занимает всю страницу.
+  Call MarinPdfLoadFullWindow
+  nsDialogs::Show
+  Call MarinPdfUnloadFullWindow
+FunctionEnd
+
+; Экран снятия старой версии: уход со страницы.
+;
+; Ничего не делаем: снятие делает установка, первым её этапом. Здесь только
+; страховка — если флаг почему-то не стоит, снятие всё равно нужно.
+Function MarinPdfRemoveLeave
+  StrCpy $MP_REMOVE_OLD 1
+FunctionEnd
+
+; Снятие старой версии — первый этап установки.
+;
+; Деинсталлятор прошлой версии зовём тихо и на месте (/S /P _?=папка):
+; человек уже ответил на двух экранах, и второе окно с подтверждением только
+; путает. Тихий вызов заодно снимает экран удаления прошлой версии — у неё
+; он свой, и в тихом режиме пропускается.
+;
+; Настройки при этом остаются: галочка «удалить мои настройки» живёт на
+; экране удаления, а тихий вызов её не показывает — значит, и не трогает.
+;
+; Вызов делаем в тихом режиме, а не на экране: на экране удаления человек
+; увидел бы чужое окно и второе подтверждение, а сообщение об ошибке
+; «Не удалось удалить» ни о чём не говорило.
+Function MarinPdfRemoveOld
+  ; Папка прежней версии: она может отличаться от выбранной (человек мог
+  ; поставить программу в другое место), и снимать надо ту, что стоит.
+  ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+  ${If} $4 == ""
+    StrCpy $4 $INSTDIR
+  ${EndIf}
+
+  ; Приложение закрываем сами: пока marinPDF запущена, её файлы не
+  ; удаляются, и установщик скажет «Не удалось удалить».
+  !insertmacro CheckIfAppIsRunning "$4\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+
+  ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
+  ${If} $R1 != ""
+    StrCpy $R1 "$R1 /S /P _?=$4"
+    ClearErrors
+    ExecWait '$R1' $0
+    ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|}
+  ${EndIf}
+
+  ; Деинсталлятор, запущенный на месте (_?=), не удаляет сам себя и папку:
+  ; сносим их здесь — новая установка займёт папку заново.
+  ${If} $4 != ""
+    Delete "$4\uninstall.exe"
+    RMDir "$4"
+  ${EndIf}
+
+  ; Проверка: старая программа должна исчезнуть. Иначе установка шла бы
+  ; поверх старых файлов, и человек получил бы смесь двух версий.
+  ${If} ${FileExists} "$4\${MAINBINARYNAME}.exe"
+    MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
+    Abort
   ${EndIf}
 FunctionEnd
