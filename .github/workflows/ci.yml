@@ -1,0 +1,45 @@
+# Проверки исходников на каждое изменение.
+#
+# Здесь только то, что не требует сборки ядра: типы фронтенда, зеркало
+# Rust-структур в TypeScript, словари языка и ESLint. Полная сборка с
+# установщиком живёт в release.yml — там нужен PDFium и окружение MSVC.
+name: Проверки
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Типы и словари
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Исходники
+        uses: actions/checkout@v4
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Зависимости фронтенда
+        run: npm ci
+
+      # tsc, зеркало типов и сторож словарей языка — одной командой.
+      - name: Типы, зеркало типов, словари
+        run: npm run lint
+
+      - name: ESLint
+        run: npm run lint:eslint
