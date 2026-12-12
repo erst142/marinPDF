@@ -2398,58 +2398,15 @@ pub fn detect_frame_align(lines: &[&FrameLine]) -> TextAlign {
     TextAlign::Left
 }
 
-/// Мягкий перенос в конце строки: «prepar-» + «ation» → «preparation».
-///
-/// Мягкий перенос (U+00AD) и издательский код переноса (U+0002) — всегда
-/// перенос. Настоящий дефис после строчной буквы перед строчной же буквой
-/// («пере-» + «нос») — тоже перенос, а после заглавной или цифры («Санкт-»,
-/// «T1-») — часть слова, и его сохраняют. Возвращает `true`, когда строки
-/// склеиваются без пробела.
-fn join_soft_break(text: &mut Vec<FrameChar>, next: char) -> bool {
-    let Some(last) = text.last() else {
-        return false;
-    };
-    let last_ch = last.ch;
-    if !matches!(last_ch, '-' | '\u{00AD}' | '\u{2010}' | '') {
-        return false;
-    }
-    // Перед дефисом должна стоять буква или цифра: «слово -» с пробелом — это
-    // тире, а не перенос.
-    let Some(before) = text.iter().rev().nth(1).map(|c| c.ch) else {
-        return false;
-    };
-    if !before.is_alphanumeric() {
-        return false;
-    }
-    let word: String = text
-        .iter()
-        .rev()
-        .take_while(|c| !c.ch.is_whitespace())
-        .map(|c| c.ch)
-        .collect();
-    let path = word.contains('/');
-    match last_ch {
-        '\u{00AD}' => {
-            text.pop();
-        }
-        '' => {
-            if next.is_lowercase() {
-                text.pop();
-            } else if let Some(last) = text.last_mut() {
-                last.ch = '-';
-            }
-        }
-        _ => {
-            if next.is_lowercase() && before.is_lowercase() && !path {
-                text.pop();
-            }
-        }
-    }
-    true
-}
 
-/// Собирает спаны абзаца из его строк: строки склеиваются в сплошной текст,
-/// мягкие переносы снимаются, одинаково оформленные знаки сливаются в прогоны.
+/// Собирает спаны абзаца из его строк: границы строк сохраняются переводами
+/// строки, невидимые переносы снимаются, одинаково оформленные знаки сливаются
+/// в прогоны.
+///
+/// Граница строки — перевод строки, а не пробел. Набор разложил бы текст заново,
+/// по ширине рамки, а документ набирался по ширине колонки: переносы вышли бы
+/// другими, строк могло бы стать больше, и рамка сказала бы, что текст не
+/// помещается — хотя человек ничего не менял.
 pub fn assemble_frame_spans(lines: &[&FrameLine], body_size: f32) -> Vec<InlineSpan> {
     let mut chars: Vec<FrameChar> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
@@ -2458,28 +2415,22 @@ pub fn assemble_frame_spans(lines: &[&FrameLine], body_size: f32) -> Vec<InlineS
             while chars.last().is_some_and(|c| c.ch.is_whitespace()) {
                 chars.pop();
             }
-            let next = line
-                .chars
-                .iter()
-                .find(|c| !c.ch.is_whitespace())
-                .map(|c| c.ch)
-                .unwrap_or(' ');
-            let glue = join_soft_break(&mut chars, next);
-            if !glue && !chars.is_empty() && !chars.last().is_some_and(|c| c.ch == ' ') {
-                // Пробел между строками берёт оформление предыдущего знака.
-                let mut space = chars
+            // Граница строки — перевод строки; оформление берёт у последнего
+            // знака строки, как и пробел между словами.
+            if !chars.is_empty() {
+                let mut brk = chars
                     .last()
                     .cloned()
-                    .unwrap_or_else(|| FrameChar::plain(' ', String::new(), body_size));
-                space.ch = ' ';
-                space.rise = 0.0;
-                chars.push(space);
+                    .unwrap_or_else(|| FrameChar::plain('\n', String::new(), body_size));
+                brk.ch = '\n';
+                brk.rise = 0.0;
+                chars.push(brk);
             }
         }
         for c in &line.chars {
-            // Управляющие коды (U+0002 вместо дефиса у издателя) не нужны ни
-            // редактору, ни шрифту: в выводе они рисуются «▯».
-            if is_control(c.ch) {
+            // Управляющие коды (U+0002 вместо дефиса у издателя) и мягкий перенос
+            // (U+00AD) не печатаются: в выводе они рисуются «▯».
+            if is_control(c.ch) || c.ch == '\u{00AD}' {
                 continue;
             }
             chars.push(c.clone());
@@ -3770,7 +3721,12 @@ mod tests {
         let frames = build_frames(&lines, &[(50.0, 300.0)], &[]);
         assert_eq!(frames.len(), 1, "{:?}", frames.iter().map(|f| &f.text).collect::<Vec<_>>());
         assert_eq!(frames[0].kind, FrameKind::Paragraph);
-        assert_eq!(frames[0].text, "первая строка абзаца вторая строка абзаца третья строка");
+        // Границы строк в тексте рамки — те же, что в документе: иначе набор
+        // разложил бы абзац по ширине рамки заново и перенёс слова иначе.
+        assert_eq!(
+            frames[0].text,
+            "первая строка абзаца\nвторая строка абзаца\nтретья строка"
+        );
         assert!((frames[0].line_height - 12.0).abs() < 1e-4);
         assert_eq!(frames[0].lines, [0, 1, 2]);
     }
@@ -3785,20 +3741,33 @@ mod tests {
         ];
         let frames = build_frames(&lines, &[(50.0, 280.0), (320.0, 550.0)], &[]);
         assert_eq!(frames.len(), 2, "{:?}", frames.iter().map(|f| &f.text).collect::<Vec<_>>());
-        assert_eq!(frames[0].text, "левая колонка левая колонка 2");
-        assert_eq!(frames[1].text, "правая колонка правая колонка 2");
+        // Внутри колонки границы строк сохраняются переводами строки: иначе
+        // набор разложил бы колонку по ширине рамки заново и перенёс слова иначе.
+        assert_eq!(frames[0].text, "левая колонка\nлевая колонка 2");
+        assert_eq!(frames[1].text, "правая колонка\nправая колонка 2");
         assert_eq!(frames[0].column, (50.0, 280.0));
     }
 
+
     #[test]
-    fn a_soft_hyphen_is_removed_when_lines_are_joined() {
+    fn a_soft_hyphen_is_removed_and_a_visible_one_stays() {
+        // Мягкий перенос не печатается — в тексте рамки его нет.
+        let lines = [
+            frame_line("подго\u{00ad}", 50.0, 280.0, 700.0, 10.0),
+            frame_line("товка", 50.0, 120.0, 688.0, 10.0),
+        ];
+        let frames = build_frames(&lines, &[(50.0, 280.0)], &[]);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].text, "подго\nтовка");
+
+        // Видимый дефис остаётся: в документе он напечатан, и переписывать рамку
+        // «тем же текстом» нельзя с другим знаком на конце строки.
         let lines = [
             frame_line("подго-", 50.0, 280.0, 700.0, 10.0),
             frame_line("товка", 50.0, 120.0, 688.0, 10.0),
         ];
         let frames = build_frames(&lines, &[(50.0, 280.0)], &[]);
-        assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0].text, "подготовка");
+        assert_eq!(frames[0].text, "подго-\nтовка");
 
         // Дефис после заглавной — часть слова: «Санкт-Петербург».
         let lines = [
@@ -3806,7 +3775,7 @@ mod tests {
             frame_line("Петербург", 50.0, 200.0, 688.0, 10.0),
         ];
         let frames = build_frames(&lines, &[(50.0, 280.0)], &[]);
-        assert_eq!(frames[0].text, "Санкт-Петербург");
+        assert_eq!(frames[0].text, "Санкт-\nПетербург");
     }
 
     #[test]
@@ -3854,7 +3823,8 @@ mod tests {
         let frames = build_frames(&lines, &[(50.0, 500.0)], &[cell]);
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].kind, FrameKind::TableCell);
-        assert_eq!(frames[0].text, "первая вторая");
+        // Границы строк ячейки сохраняются переводами строки (см. правила выше).
+        assert_eq!(frames[0].text, "первая\nвторая");
         assert_eq!(frames[0].column, (102.0, 198.0));
         assert_eq!(frames[0].clip, Some(Rect::new(100.0, 600.0, 200.0, 640.0)));
     }

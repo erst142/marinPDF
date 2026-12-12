@@ -27,7 +27,6 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Hooks = Join-Path $RepoRoot 'src-tauri\windows\hooks.nsh'
 $Art = Join-Path $RepoRoot 'src-tauri\windows\art'
 $Sidebar = Join-Path $Art 'sidebar.bmp'
-$Header = Join-Path $Art 'header.bmp'
 $Icon = Join-Path $RepoRoot 'src-tauri\icons\icon.ico'
 $LangRu = Join-Path $RepoRoot 'src-tauri\windows\languages\Russian.nsh'
 $Plugins = Join-Path $env:LOCALAPPDATA 'tauri\NSIS\Plugins\x86-unicode\additional'
@@ -65,7 +64,6 @@ $script = @"
 !define PRODUCTNAME "marinPDF"
 !define VERSION "0.1.3"
 !define SIDEBARIMAGE "$Sidebar"
-!define HEADERIMAGE "$Header"
 !define INSTALLERICON "$Icon"
 ; Ключ реестра установки: его читает экран приветствия, когда проверяет,
 ; что на машине уже стоит. В настоящей сборке его задаёт Tauri.

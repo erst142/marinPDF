@@ -7,12 +7,15 @@
     поэтому все картинки делаются в BMP. Источник — иконка приложения:
     правка иконки меняет и установщик.
 
-    Две картинки:
-      sidebar.bmp — левая панель своих экранов: подложка, логотип, название;
-      header.bmp  — шапка страниц MUI2: логотип и название.
+    Картинка одна:
+      sidebar.bmp — левая панель своих экранов: подложка, логотип, название.
+
+    В шапке страниц MUI2 картинки нет: modern.exe подбирает шрифт заголовка под
+    картинку рядом и сжимает его втрое, и надпись «Устанавливаем marinPDF»
+    не прочесть.
 
     Пути к файлам установщику передаёт сам Tauri (bundle.windows.nsis.
-    sidebarImage и headerImage) — он подставляет абсолютные пути, а NSIS
+    sidebarImage) — он подставляет абсолютные пути, а NSIS
     относительные пути ищет не от каталога скрипта, а от рабочего
     каталога сборки, где лежит служебный installer.nsi. Поэтому файлы
     лежат в src-tauri\windows\art\ и в .gitignore: производные
@@ -49,8 +52,6 @@ $White    = [System.Drawing.Color]::FromArgb(255, 255, 255, 255)
 # Размеры совпадают с макетом экранов в marinpdf-ui (там же объявлены).
 $SidebarW = 150
 $SidebarH = 261
-$HeaderW  = 57
-$HeaderH  = 57
 
 function New-Bitmap([int]$W, [int]$H) {
     $bmp = New-Object System.Drawing.Bitmap $W, $H
@@ -79,21 +80,6 @@ $g.DrawString('marinPDF', $font, $brush, (New-Object System.Drawing.RectangleF 0
 $g.Dispose()
 Save-Bmp $side (Join-Path $OutDir 'sidebar.bmp')
 $side.Dispose()
-
-# --- Шапка страниц MUI2: только логотип ----------------------------------
-# Название здесь не рисуем: MUI2 вписывает картинку в свою полосу
-# (AspectFitHeight), и надпись поверх иконки превращалась в кашу.
-# Название живёт на панели своих экранов (sidebar.bmp).
-$head = New-Bitmap $HeaderW $HeaderH
-$g = [System.Drawing.Graphics]::FromImage($head)
-$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-$g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-$g.Clear($White)
-$headIcon = $HeaderH - 10
-$g.DrawImage($icon, (New-Object System.Drawing.Rectangle 5, 5, $headIcon, $headIcon))
-$g.Dispose()
-Save-Bmp $head (Join-Path $OutDir 'header.bmp')
-$head.Dispose()
 
 $icon.Dispose()
 

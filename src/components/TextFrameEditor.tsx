@@ -442,6 +442,9 @@ function piecesOf(spans: InlineSpan[], measure: Measure): Piece[] {
     lines.forEach(([start, end], number) => {
       const wraps = wrapPieces(span.text.slice(start, end), (piece) => measure(index, piece));
       if (wraps.length === 0) {
+        // Хвостовой перевод строки — не строка: за ним текста нет, и лишняя
+        // пустая строка подняла бы рамку на целый интерлиньяж.
+        if (number + 1 === lines.length && end === span.text.length) return;
         // Пустая строка — тоже строка: отступ между абзацами.
         out.push({ span: index, start, end, gapEnd: end, width: 0, gap: 0, brk: true });
         return;
@@ -610,6 +613,51 @@ function layOut(
   });
 }
 
+/** Тот же ли текст и то же ли оформление: прогоны не тронуты. */
+function sameSpans(a: InlineSpan[], b: InlineSpan[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((span, index) => {
+    const other = b[index];
+    return (
+      span.text === other.text &&
+      span.font === other.font &&
+      span.size === other.size &&
+      span.bold === other.bold &&
+      span.italic === other.italic &&
+      span.superscript === other.superscript &&
+      span.subscript === other.subscript &&
+      span.color === other.color &&
+      span.rise === other.rise &&
+      span.underline === other.underline
+    );
+  });
+}
+
+/**
+ * Ничего ли человек не менял: рамку открыли и закрыли без правки.
+ *
+ * Ядро переписывает рамку целиком, и «тот же текст» — это другая вёрстка:
+ * переносы строк и высота считаются заново. Поэтому такую правку отправлять
+ * нельзя — документ изменится, а человек ничего менять не хотел.
+ */
+function untouchedFrame(
+  spans: InlineSpan[],
+  pristine: InlineSpan[],
+  now: { rect: ViewRect; align: TextAlign; step: number; baseline0: number },
+  frame: TextFrameInfo,
+): boolean {
+  if (!sameSpans(spans, pristine)) return false;
+  if (now.align !== frame.alignment) return false;
+  if (Math.abs(now.step - frame.lineHeight) > 0.05) return false;
+  if (Math.abs(now.baseline0 - frame.firstBaseline) > 0.05) return false;
+  const box = frame.bbox;
+  if (Math.abs(now.rect.left - box.left) > 0.05) return false;
+  if (Math.abs(now.rect.top - box.top) > 0.05) return false;
+  if (Math.abs(now.rect.width - box.width) > 0.05) return false;
+  if (Math.abs(now.rect.height - box.height) > 0.05) return false;
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Редактор
 // ---------------------------------------------------------------------------
@@ -689,6 +737,9 @@ export function TextFrameEditor({
     const seed = frameStyle(frame) ?? initialTyping(frame, initialStyle);
     return initialText ? [{ ...seed, text: initialText }] : [];
   });
+  // Прогоны, с которыми рамку открыли: по ним видно, что человек ничего не
+  // менял, и такую правку не надо отправлять в ядро.
+  const pristine = useRef<InlineSpan[]>(spans);
   const [typing, setTyping] = useState<InlineSpan>(() => initialTyping(frame, initialStyle));
   const [rect, setRect] = useState<ViewRect>(startRect);
   const [align, setAlign] = useState<TextAlign>(frame?.alignment ?? 'left');
@@ -734,7 +785,10 @@ export function TextFrameEditor({
   // Верх первой строки: содержимое шрифта стоит посередине полосы строки.
   const top0 = baseline0 - (step - (metrics.ascent + metrics.descent)) / 2 - metrics.ascent;
   const textHeight = lines.length ? baseline0 + (lines.length - 1) * step + metrics.descent : 0;
-  const innerHeight = autoHeight ? Math.max(floor, Math.max(1, lines.length) * step) : turned ? rect.width : rect.height;
+  // В авто-режиме рамка растёт под текст: её высота — высота самого текста.
+  // Считать её «строки × интерлиньяж» нельзя: интерлиньяж и сумма ascent+descent
+  // шрифта редко совпадают, и рамка считалась переполненной сама, без правки.
+  const innerHeight = autoHeight ? Math.max(floor, textHeight) : turned ? rect.width : rect.height;
   const outerWidth = turned ? innerHeight : rect.width;
   const outerHeight = turned ? innerWidth : innerHeight;
   const overflow = textHeight > innerHeight + EPS;
@@ -999,6 +1053,12 @@ export function TextFrameEditor({
     const now = latest.current;
     // Протянул рамку и передумал — на листе ничего не остаётся.
     if (!frame && !now.text.trim()) {
+      onCancel();
+      return;
+    }
+    // Ничего не менял — документ не трогаем: ядро переписало бы рамку «тем же
+    // текстом», а это лишняя правка файла и лишний шум в истории документа.
+    if (frame && untouchedFrame(spansRef.current, pristine.current, now, frame)) {
       onCancel();
       return;
     }

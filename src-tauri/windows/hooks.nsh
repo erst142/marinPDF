@@ -423,6 +423,9 @@ Function MarinPdfInstallShow
   ; состояние говорит строка этапа, а не подпись под заголовком.
   SendMessage $mui.Header.Text ${WM_SETTEXT} 0 "STR:$(mpInstalling)"
   ShowWindow $mui.Header.SubText ${SW_HIDE}
+  ; Картинки в шапке у нас нет (см. installer.nsi), а без неё MUI2 рисует на
+  ; её месте свою эмблему — она тут лишняя.
+  ShowWindow $mui.Header.Image ${SW_HIDE}
 
   ; Шрифт заголовка и кнопок — наш: MUI2 рисует их системным шрифтом.
   !insertmacro MP_ApplyChromeFonts
@@ -451,6 +454,16 @@ Function MarinPdfInstallShow
   ; будет с текстом, и рядом с полосой прогресса сразу стоит название этапа.
   StrCpy $MP_STAGE_TEXT "$(mpStageCheck)"
   Call MarinPdfStageCreate
+FunctionEnd
+
+; Показ страницы лицензии: в шапке своя эмблема MUI2 не нужна — картинки у
+; нас нет (см. installer.nsi), а без неё MUI2 рисует на её месте свою.
+;
+; Ручек на всякий случай проверяем: пустая ручка обрывает установщик.
+Function MarinPdfLicenseShow
+  ${If} $mui.Header.Image != ""
+    ShowWindow $mui.Header.Image ${SW_HIDE}
+  ${EndIf}
 FunctionEnd
 
 ; Показать или обновить строку этапа.

@@ -57,7 +57,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import * as api from '../../api/client';
@@ -76,6 +76,7 @@ import { PagePreview } from './PagePreview';
 import {
   cardWidthFor,
   evenPages,
+  gridLayout,
   identityPages,
   indexOfSlot,
   isIdentity,
@@ -292,6 +293,8 @@ export function PageOrganizer({ open, onClose }: { open: boolean; onClose: () =>
   // бы фокус в уже отсоединённой карточке.
   useFocusTrap(dialogRef, open && doc !== null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  /** Наблюдатель за шириной окна: он переживает перемонтирование сетки. */
+  const sceneObserver = useRef<ResizeObserver | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const insertRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -350,15 +353,28 @@ export function PageOrganizer({ open, onClose }: { open: boolean; onClose: () =>
   // Сетка: колонки, высоты рядов, виртуализация
   // ---------------------------------------------------------------------
 
-  useLayoutEffect(() => {
-    const element = scrollRef.current;
-    if (!element) return;
-    const measure = () => setStageWidth(element.clientWidth - PAD * 2);
+  /**
+   * Ширина сцены: сколько места есть под сетку.
+   *
+   * Меряем сам элемент, а не флаг окна: сетка появляется позже, чем
+   * открылось окно (документ приходит отдельным эффектом), и замер по
+   * флагу проходил мимо — сетка навсегда оставалась на запасных четырёх
+   * колонках, прижатых к левому краю.
+   */
+  const attachScroll = useCallback((node: HTMLDivElement | null) => {
+    sceneObserver.current?.disconnect();
+    sceneObserver.current = null;
+    scrollRef.current = node;
+    if (!node) {
+      setStageWidth(0);
+      return;
+    }
+    const measure = () => setStageWidth(node.clientWidth - PAD * 2);
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [open]);
+    observer.observe(node);
+    sceneObserver.current = observer;
+  }, []);
 
   useEffect(() => {
     try {
@@ -372,20 +388,27 @@ export function PageOrganizer({ open, onClose }: { open: boolean; onClose: () =>
   const cardWidth = useMemo(() => cardWidthFor(scale, CARD_BASE), [scale]);
 
   /**
-   * Сколько страниц встанет в ряд: чем крупнее масштаб, тем меньше колонок, а
-   * чем мельче — тем больше. Число рядов считает виртуализатор по числу рядов
-   * из rows.count, поэтому с масштабом меняются и строки, и столбцы.
+   * Раскладка сетки: сколько колонок, какой ширины карточка и где стоит ряд.
+   *
+   * Чем крупнее масштаб, тем меньше колонок, а чем мельче — тем больше. Число
+   * рядов считает виртуализатор по числу рядов из rows.count, поэтому с
+   * масштабом меняются и строки, и столбцы.
    */
-  const columns = useMemo(() => {
-    if (stageWidth <= 0) return COLUMNS_FALLBACK;
-    return Math.max(1, Math.floor((stageWidth + GAP) / (cardWidth + GAP)));
-  }, [stageWidth, cardWidth]);
-
+  const layout = useMemo(
+    () =>
+      stageWidth > 0
+        ? gridLayout(stageWidth, cardWidth, GAP)
+        : {
+            columns: COLUMNS_FALLBACK,
+            cardWidth,
+            width: COLUMNS_FALLBACK * cardWidth + (COLUMNS_FALLBACK - 1) * GAP,
+            offset: 0,
+          },
+    [stageWidth, cardWidth],
+  );
+  const columns = layout.columns;
   /** Ширина карточки на самом деле: в узком окне она ужимается, а не вылезает. */
-  const actualWidth = useMemo(() => {
-    if (stageWidth <= 0) return cardWidth;
-    return Math.max(60, Math.min(cardWidth, stageWidth));
-  }, [stageWidth, cardWidth]);
+  const actualWidth = layout.cardWidth;
 
   /** Высоты и начала рядов: считаются из геометрии страниц, без замеров в DOM. */
   const rows = useMemo(() => {
@@ -1051,11 +1074,11 @@ export function PageOrganizer({ open, onClose }: { open: boolean; onClose: () =>
       column = columns;
     }
     return {
-      left: PAD + column * (actualWidth + GAP) - GAP / 2,
+      left: PAD + layout.offset + column * (actualWidth + GAP) - GAP / 2,
       top: PAD + (rows.tops[row] ?? 0) + 4,
       height: Math.max(0, (rows.heights[row] ?? 0) - 8),
     };
-  }, [drag, total, columns, actualWidth, rows]);
+  }, [drag, total, columns, actualWidth, layout.offset, rows]);
 
   // ---------------------------------------------------------------------
   // Клавиши
@@ -1325,7 +1348,7 @@ export function PageOrganizer({ open, onClose }: { open: boolean; onClose: () =>
 
         {/* Сетка страниц. */}
         <div
-          ref={scrollRef}
+          ref={attachScroll}
           className="relative min-h-0 flex-1 overflow-y-auto"
           onPointerDown={onGridPointerDown}
         >
@@ -1383,11 +1406,11 @@ export function PageOrganizer({ open, onClose }: { open: boolean; onClose: () =>
                     return (
                       <div
                         key={row.key}
-                        className="absolute inset-x-0 flex"
+                        className="absolute flex"
                         style={{
                           gap: GAP,
-                          paddingLeft: PAD,
-                          paddingRight: PAD,
+                          left: PAD + layout.offset,
+                          width: layout.width,
                           transform: `translateY(${row.start + PAD}px)`,
                         }}
                       >

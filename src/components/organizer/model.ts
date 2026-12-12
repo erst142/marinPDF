@@ -142,6 +142,37 @@ export function cardWidthFor(scale: number, base: number): number {
 }
 
 /**
+ * Раскладка сетки под ширину окна.
+ *
+ * Колонок столько, сколько влезет при выбранном масштабе, а место, что
+ * осталось, делится поровну между краями окна: ряд встаёт по центру, и
+ * отступы слева и справа выходят одинаковыми.
+ */
+export interface GridLayout {
+  /** Сколько карточек в ряду. */
+  columns: number;
+  /** Ширина карточки на экране. */
+  cardWidth: number;
+  /** Ширина ряда: карточки и промежутки между ними. */
+  width: number;
+  /** Сдвиг ряда от левого края окна: половина свободного места. */
+  offset: number;
+}
+
+export function gridLayout(stageWidth: number, cardWidth: number, gap: number): GridLayout {
+  if (stageWidth <= 0) {
+    return { columns: 1, cardWidth, width: cardWidth, offset: 0 };
+  }
+  // В узком окне карточка ужимается, а не вылезает за его край.
+  const width = Math.max(60, Math.min(cardWidth, stageWidth));
+  const columns = Math.max(1, Math.floor((stageWidth + gap) / (width + gap)));
+  const rowWidth = columns * width + (columns - 1) * gap;
+  // Свободное место делится пополам: поля слева и справа выходят одинаковыми.
+  const offset = Math.max(0, Math.floor((stageWidth - rowWidth) / 2));
+  return { columns, cardWidth: width, width: rowWidth, offset };
+}
+
+/**
  * Высота миниатюры при заданной ширине карточки.
  *
  * Пропорции берутся у геометрии страницы (это уже видимый размер, с учётом

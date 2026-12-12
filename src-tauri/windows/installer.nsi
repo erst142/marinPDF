@@ -152,29 +152,16 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !define MUI_WELCOMEFINISHPAGE_BITMAP "${SIDEBARIMAGE}"
 !endif
 
-; Enable header images for installer and uninstaller pages when either image is configured.
-!if "${HEADERIMAGE}" != ""
-  !define MUI_HEADERIMAGE
-!else if "${UNINSTALLERHEADERIMAGE}" != ""
-  !define MUI_HEADERIMAGE
-!endif
-
-; Installer header image
-!if "${HEADERIMAGE}" != ""
-  !define MUI_HEADERIMAGE_BITMAP "${HEADERIMAGE}"
-  ; MUI2 по умолчанию вписывает картинку в полосу шапки (FitControl) —
-  ; квадратная иконка растягивается в полосу и выглядит испорченной.
-  ; AspectFitHeight сохраняет пропорции: иконка остаётся иконкой.
-  !define /redef MUI_HEADERIMAGE_BITMAP_STRETCH "AspectFitHeight"
-  !define /redef MUI_HEADERIMAGE_BITMAP_RTL_STRETCH "AspectFitHeight"
-!endif
-
-; Uninstaller header image
-!if "${UNINSTALLERHEADERIMAGE}" != ""
-  !define MUI_HEADERIMAGE_UNBITMAP "${UNINSTALLERHEADERIMAGE}"
-  !define /redef MUI_HEADERIMAGE_UNBITMAP_STRETCH "AspectFitHeight"
-  !define /redef MUI_HEADERIMAGE_UNBITMAP_RTL_STRETCH "AspectFitHeight"
-!endif
+; Картинки в шапке страниц MUI2 нет — и это не потеря, а лечение.
+;
+; modern.exe подбирает шрифт заголовка так, чтобы текст влез в полосу рядом с
+; картинкой, и с нашей квадратной иконкой подбор выходит неверным: шрифт
+; сжимается втрое, и заголовок «Устанавливаем marinPDF» не прочесть. Свой
+; шрифт в надпись MUI2 не передать — она живёт в другом процессе, — а своя
+; надпись поверх ломает перерисовку картинки modern.exe.
+;
+; Логотип и так есть на своих экранах: там, где рисуем мы. Эмблему MUI2,
+; которую он рисует на месте картинки, прячем в hooks.nsh.
 
 ; Uninstaller icon
 !if "${UNINSTALLERICON}" != ""
@@ -199,6 +186,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; 2. License Page (if defined)
 !if "${LICENSE}" != ""
   !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  ; Свой колбэк показа: убрать из шапки эмблему MUI2 (картинки у нас нет).
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW MarinPdfLicenseShow
   !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
 !endif
 

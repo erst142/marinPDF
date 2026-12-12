@@ -61,7 +61,6 @@ ManifestDPIAwareness PerMonitorV2
 !define VERSION "0.1.3"
 !define MAINBINARYNAME "marinpdf"
 !define SIDEBARIMAGE "{{SIDEBAR}}"
-!define HEADERIMAGE "{{HEADER}}"
 !define INSTALLERICON "{{ICON}}"
 !define INSTALLMODE "currentUser"
 
@@ -75,12 +74,6 @@ ManifestDPIAwareness PerMonitorV2
 !define MANUPRODUCTKEY "${MANUKEY}\${PRODUCTNAME}"
 
 !define ALLOWDOWNGRADES "true"
-
-; Шапка страниц MUI2 — как в настоящем шаблоне: картинка и режим вписывания.
-!define MUI_HEADERIMAGE
-!define MUI_HEADERIMAGE_BITMAP "{{HEADER}}"
-!define /redef MUI_HEADERIMAGE_BITMAP_STRETCH "AspectFitHeight"
-!define /redef MUI_HEADERIMAGE_BITMAP_RTL_STRETCH "AspectFitHeight"
 
 ; Где MUI2 ищет выбранный язык — как в настоящем шаблоне Tauri.
 !define MUI_LANGDLL_REGISTRY_ROOT "HKCU"
@@ -227,7 +220,6 @@ SectionEnd
 '@
 
 $mock = $mock.Replace('{{SIDEBAR}}', (Join-Path $Art 'sidebar.bmp'))
-$mock = $mock.Replace('{{HEADER}}', (Join-Path $Art 'header.bmp'))
 $mock = $mock.Replace('{{ICON}}', (Join-Path $RepoRoot 'src-tauri\icons\icon.ico'))
 # Tauri переписывает языковые файлы в служебный каталог и добавляет BOM —
 # без него NSIS читает кириллицу в ANSI. Макет делает так же.
