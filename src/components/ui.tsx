@@ -388,7 +388,10 @@ export function useExit(ms = 180) {
       setClosing(true);
       timer.current = window.setTimeout(() => {
         busy.current = false;
-        setClosing(false);
+        // `closing` не возвращаем: окно уходит и больше не загорается.
+        // Раньше здесь стояло `setClosing(false)`, и окно, которое снимает
+        // родитель не сразу, на 180 мс вспыхивало снова — как будто оно
+        // закрылось и тут же открылось.
         action();
       }, ms);
     },

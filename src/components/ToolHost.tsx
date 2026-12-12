@@ -49,11 +49,19 @@ import { TranslateTool } from './tools/TranslateTool';
  *  `index.css`: шторка едет так же, как перекрашивается кнопка. */
 const SLIDE_MS = 180;
 
+/** Окна во весь экран: сканер, модели, настройки, подпись. */
+const WINDOW_TOOLS = new Set(['scanner', 'models', 'settings', 'signature']);
+
 export function ToolHost() {
   const { activeTool, setTool } = useStore();
   // Что рисуем: во время закрытия это ещё прошлый инструмент, а колонка
   // доезжает по шкале — так же, как левая полоса и «Свойства».
   const { shown, visible } = useSlide<string>(activeTool, SLIDE_MS);
+
+  // Окно во весь экран уходит само: его гасит собственный `useExit` окна, и
+  // ждать тут ещё `SLIDE_MS` — значит показать окно снова, уже без анимации.
+  // Так и было: окно моделей мигало перед исчезновением.
+  if (shown && WINDOW_TOOLS.has(shown) && shown !== activeTool) return null;
 
   if (!shown) return null;
 
