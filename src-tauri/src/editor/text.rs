@@ -86,6 +86,76 @@ fn number(doc: &Document, object: &Object) -> Option<f32> {
     }
 }
 
+/// Коды, за которыми нет глифа.
+///
+/// У составного шрифта (`Type0` с `Identity-H`) код в потоке — это `CID`, а
+/// какой это глиф, говорит таблица «`CID` → `GID`». Нулевой `GID` — это
+/// `.notdef`: пустой прямоугольник. Показать такой код нельзя, даже когда
+/// `/ToUnicode` называет его пробелом: в текстовом слое пробел будет, а на
+/// странице — рамка.
+///
+/// Так бывает в документах, где один знак отмечен в `/ToUnicode` дважды:
+/// сперва нулевым кодом, потом настоящим. В одном из отчётов пробел был
+/// кодом 0, и после правки заголовка между словами выходили рамки.
+#[derive(Debug, Clone)]
+pub(crate) struct Notdef {
+    /// Коды, за которыми глифа нет.
+    codes: HashSet<u32>,
+    /// Сколько кодов покрывает таблица «`CID` → `GID`». Код за её концом —
+    /// тоже `.notdef`.
+    limit: u32,
+}
+
+impl Default for Notdef {
+    fn default() -> Self {
+        Notdef {
+            codes: HashSet::new(),
+            limit: u32::MAX,
+        }
+    }
+}
+
+impl Notdef {
+    /// Код без глифа?
+    pub(crate) fn contains(&self, code: u32) -> bool {
+        self.codes.contains(&code) || code >= self.limit
+    }
+}
+
+/// Таблица «`CID` → `GID`» потомка составного шрифта.
+fn notdef_codes(doc: &Document, descendant: &Dictionary) -> Notdef {
+    let mut out = Notdef::default();
+    match descendant.get(b"CIDToGIDMap") {
+        Ok(Object::Name(name)) if name.as_slice() == b"Identity" => {
+            // Номер глифа равен номеру кода: нулевой код и есть `.notdef`.
+            out.codes.insert(0);
+        }
+        Ok(Object::Reference(id)) => {
+            let Some(data) = doc
+                .get_object(*id)
+                .ok()
+                .and_then(|object| object.as_stream().ok())
+                .and_then(|stream| stream.decompressed_content().ok())
+            else {
+                return out;
+            };
+            out.limit = (data.len() / 2) as u32;
+            for cid in 0..out.limit {
+                let at = cid as usize * 2;
+                let gid = u16::from_be_bytes([data[at], data[at + 1]]);
+                if gid == 0 {
+                    out.codes.insert(cid);
+                }
+            }
+        }
+        _ => {
+            // Таблицы нет: по спецификации номер глифа равен номеру кода.
+            out.codes.insert(0);
+        }
+    }
+    out
+}
+
 /// Что нужно знать о шрифте, чтобы читать и мерить его показы.
 pub(crate) struct FontInfo<'a> {
     pub(crate) base_font: String,
@@ -101,6 +171,8 @@ pub(crate) struct FontInfo<'a> {
     embedded: bool,
     /// Type0 с `/ToUnicode`: код, найденный в таблице, — глиф подмножества.
     unicode_map: bool,
+    /// Коды без глифа: показать их нельзя.
+    pub(crate) notdef: Notdef,
 }
 
 impl<'a> FontInfo<'a> {
@@ -130,6 +202,7 @@ impl<'a> FontInfo<'a> {
             descent: -200.0,
             embedded: false,
             unicode_map: false,
+            notdef: Notdef::default(),
         };
 
         let descriptor_owner: &Dictionary = if subtype == "Type0" {
@@ -152,6 +225,8 @@ impl<'a> FontInfo<'a> {
                     if let Some(w) = cid.get(b"W").ok().and_then(|o| resolve(doc, o).as_array().ok()) {
                         read_cid_widths(doc, w, &mut info.widths);
                     }
+                    // Коды без глифа: по ним нельзя писать текст.
+                    info.notdef = notdef_codes(doc, cid);
                     cid
                 }
                 None => font,
@@ -829,6 +904,12 @@ pub(crate) fn encode_same(font: &FontInfo, text: &str, seen: &HashSet<u32>) -> O
     let bytes = encoding.string_to_bytes(text);
     // Символ, которого нет в таблице, `lopdf` молча пропускает.
     if font.decode(&bytes).as_deref() != Some(text) {
+        return None;
+    }
+    // Код без глифа — это `.notdef`, рамка вместо буквы. Такой код в шрифт
+    // страницы писать нельзя: пробел, отмеченный в `/ToUnicode` нулевым
+    // кодом, нарисовался бы пустым прямоугольником.
+    if font.code_len == 2 && font.codes(&bytes).iter().any(|code| font.notdef.contains(*code)) {
         return None;
     }
     if font.embedded && !font.unicode_map && !font.codes(&bytes).iter().all(|c| seen.contains(c)) {

@@ -34,7 +34,7 @@ use std::sync::OnceLock;
 
 use lopdf::{Dictionary, Document, Encoding, Object, ObjectId, StringFormat};
 
-use crate::editor::text::FontInfo;
+use crate::editor::text::{FontInfo, Notdef};
 use crate::textfont::TextFont;
 
 /// Нижняя и верхняя границы калиброванного `Tz`, проценты.
@@ -79,7 +79,9 @@ impl OriginalFont {
         }
         // Кодировку берём у `FontInfo`: он её уже собрал, а разбирать словарь
         // шрифта второй раз незачем.
-        let to_code = reverse_map(doc, dict, info.code_len, info.encoding())?;
+        // Коды без глифа шрифт уже знает: `FontInfo` собрал их по таблице
+        // «`CID` → `GID`».
+        let to_code = reverse_map(doc, dict, info.code_len, info.encoding(), &info.notdef)?;
         Some(OriginalFont {
             base_font: info.base_font.clone(),
             code_len: info.code_len,
@@ -169,13 +171,16 @@ impl OriginalFont {
 /// кодировкой. У простого шрифта без него — `/Encoding` + `/Differences`:
 /// `lopdf` сам переводит имена глифов в Unicode, поэтому достаточно пройти по
 /// всем 256 кодам.
+
 fn reverse_map(
     doc: &Document,
     font: &Dictionary,
     code_len: usize,
     encoding: Option<&Encoding<'_>>,
+    notdef: &Notdef,
 ) -> Option<HashMap<char, u32>> {
-    if let Some(map) = to_unicode_map(doc, font, code_len) {
+    // Коды, за которыми нет глифа, в карту не идут: показать их нельзя.
+    if let Some(map) = to_unicode_map(doc, font, code_len, notdef) {
         if !map.is_empty() {
             return Some(map);
         }
@@ -202,14 +207,19 @@ fn reverse_map(
 }
 
 /// Разбор `/ToUnicode`: секции `bfchar` и `bfrange`.
-fn to_unicode_map(doc: &Document, font: &Dictionary, code_len: usize) -> Option<HashMap<char, u32>> {
+fn to_unicode_map(
+    doc: &Document,
+    font: &Dictionary,
+    code_len: usize,
+    notdef: &Notdef,
+) -> Option<HashMap<char, u32>> {
     let object = font.get(b"ToUnicode").ok()?;
     let resolved = match object {
         Object::Reference(id) => doc.get_object(*id).ok()?,
         other => other,
     };
     let data = resolved.as_stream().ok()?.decompressed_content().ok()?;
-    Some(parse_cmap(&data, code_len))
+    Some(parse_cmap(&data, code_len, notdef))
 }
 
 /// Элемент секции CMap: шестнадцатеричная строка или массив таких строк.
@@ -291,7 +301,10 @@ fn hex_char(hex: &str) -> Option<char> {
 }
 
 /// Разбор потока `/ToUnicode` в карту «символ → код».
-fn parse_cmap(data: &[u8], code_len: usize) -> HashMap<char, u32> {
+///
+/// Коды из `notdef` пропускаются: за ними нет глифа, и показать их — значит
+/// нарисовать пустой прямоугольник.
+fn parse_cmap(data: &[u8], code_len: usize, notdef: &Notdef) -> HashMap<char, u32> {
     let text = String::from_utf8_lossy(data);
     let mut out: HashMap<char, u32> = HashMap::new();
 
@@ -300,6 +313,9 @@ fn parse_cmap(data: &[u8], code_len: usize) -> HashMap<char, u32> {
         for pair in found.chunks(2) {
             let [Item::Hex(source), Item::Hex(target)] = pair else { continue };
             let (Some(code), Some(ch)) = (hex_code(source, code_len), hex_char(target)) else { continue };
+            if notdef.contains(code) {
+                continue;
+            }
             out.entry(ch).or_insert(code);
         }
     }
@@ -315,13 +331,20 @@ fn parse_cmap(data: &[u8], code_len: usize) -> HashMap<char, u32> {
                     let Some(base) = hex_char(start) else { at += 3; continue };
                     for offset in 0..=(last.saturating_sub(first)).min(65_535) {
                         let Some(ch) = char::from_u32(base as u32 + offset) else { continue };
-                        out.entry(ch).or_insert(first + offset);
+                        let code = first + offset;
+                        if notdef.contains(code) {
+                            continue;
+                        }
+                        out.entry(ch).or_insert(code);
                     }
                     at += 3;
                 }
                 Some(Item::Array(list)) => {
                     for (offset, target) in list.iter().enumerate() {
                         let (Some(code), Some(ch)) = (first.checked_add(offset as u32), hex_char(target)) else { continue };
+                        if notdef.contains(code) {
+                            continue;
+                        }
                         out.entry(ch).or_insert(code);
                     }
                     at += 3;
@@ -803,7 +826,7 @@ mod tests {
             <0041> <0042> [<0061> <0062>]
             endbfrange
             endcmap";
-        let map = parse_cmap(cmap, 2);
+        let map = parse_cmap(cmap, 2, &Notdef::default());
         assert_eq!(map.get(&' '), Some(&0x0003));
         assert_eq!(map.get(&'A'), Some(&0x0024));
         // Диапазон с одним назначением заполняется целиком: 0x25…0x27 → B, C, D.
@@ -820,7 +843,7 @@ mod tests {
     #[test]
     fn a_ligature_is_not_reversed() {
         let cmap = b"1 beginbfchar <0005> <00660069> endbfchar";
-        assert!(parse_cmap(cmap, 2).is_empty());
+        assert!(parse_cmap(cmap, 2, &Notdef::default()).is_empty());
     }
 
     #[test]
@@ -833,6 +856,51 @@ mod tests {
         assert_ne!(os2[33], sans[33]);
     }
 
+
+    /// Пробел, отмеченный в `/ToUnicode` дважды: нулевым кодом и настоящим.
+    ///
+    /// Нулевой код таблица «`CID` → `GID`» отправляет в `.notdef`, и вместо
+    /// пробела на странице выходил пустой прямоугольник — хотя в текстовом
+    /// слое пробел стоял. Так выглядел отчёт после правки заголовка.
+    #[test]
+    fn a_space_is_not_taken_from_notdef() {
+        use lopdf::{dictionary, Stream};
+
+        let mut doc = Document::with_version("1.7");
+        // Таблица «CID → GID»: нулевой код — `.notdef`, настоящий пробел — глиф 3.
+        let gids: Vec<u8> = [0u16, 584, 588, 593, 575, 617, 616, 3]
+            .iter()
+            .flat_map(|gid| gid.to_be_bytes())
+            .collect();
+        let map_id = doc.add_object(Stream::new(dictionary! {}, gids));
+        let descendant_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "CIDFontType2",
+            "BaseFont" => "Test+Times",
+            "DW" => 1000,
+            "CIDToGIDMap" => Object::Reference(map_id),
+        });
+        let to_unicode = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
+2 beginbfchar\n<0000> <0020>\n<0007> <0020>\nendbfchar\n\
+1 beginbfchar\n<0001> <041E>\nendbfchar\n\
+endcmap\nend\nend";
+        let cmap_id = doc.add_object(Stream::new(dictionary! {}, to_unicode.to_vec()));
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type0",
+            "BaseFont" => "Test+Times",
+            "Encoding" => "Identity-H",
+            "DescendantFonts" => vec![Object::Reference(descendant_id)],
+            "ToUnicode" => Object::Reference(cmap_id),
+        });
+
+        let font = OriginalFont::load(&doc, font_id).expect("шрифт прочитан");
+        assert!(font.covers("О "), "шрифт покрывает и букву, и пробел");
+        // Пробел — настоящий глиф (код 7), а не `.notdef` (код 0).
+        assert_eq!(font.encode(" "), Some(vec![0x00, 0x07]));
+        assert_eq!(font.encode("О"), Some(vec![0x00, 0x01]));
+    }
     /// Подмножество шрифта страницы: символ → код и ширина в тысячных кегля.
     fn subset(entries: &[(char, u32)], width: f32) -> OriginalFont {
         let mut to_code = HashMap::new();
