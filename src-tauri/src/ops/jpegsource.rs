@@ -285,3 +285,91 @@ mod tests {
         assert_eq!(scaled[15], 14);
     }
 }
+/// Стандартные таблицы Хаффмана: сколько кодов каждой длины.
+///
+/// По ним видно, писал ли файл кодировщик, который таблицы не считал, — а
+/// именно такие файлы перепаковка без потерь уменьшает сильнее всего.
+const STANDARD_BITS: [([u8; 16], u8, u8); 4] = [
+    // Постоянная яркости.
+    ([0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0], 0, 0),
+    // Переменная яркости.
+    ([0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7d], 1, 0),
+    // Постоянная цветности.
+    ([0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0], 0, 1),
+    // Переменная цветности.
+    ([0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 0x77], 1, 1),
+];
+
+/// Стандартные ли таблицы Хаффмана в исходном JPEG.
+///
+/// От этого зависит выигрыш перепаковки без потерь: на стандартных
+/// таблицах она уменьшает файл в разы (они рассчитаны на среднюю картинку,
+/// а не на страницу с текстом), а на своих — почти не уменьшает.
+///
+/// `None` — таблиц в файле нет или они не разобрались.
+pub fn uses_standard_huffman(bytes: &[u8]) -> Option<bool> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut at = 2usize;
+    let mut found = false;
+    let mut standard = true;
+    while at < bytes.len() {
+        if bytes[at] != 0xFF {
+            return None;
+        }
+        while at < bytes.len() && bytes[at] == 0xFF {
+            at += 1;
+        }
+        let marker = *bytes.get(at)?;
+        at += 1;
+        match marker {
+            // Данные пошли: дальше таблиц нет.
+            0xDA => break,
+            // У этих маркеров длины нет.
+            0x01 | 0xD8 | 0xD9 | 0xD0..=0xD7 => continue,
+            _ => {}
+        }
+        let length = u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]) as usize;
+        if length < 2 || at + length > bytes.len() {
+            return None;
+        }
+        let payload = &bytes[at + 2..at + length];
+        if marker == 0xC4 {
+            // Сегмент таблиц: за каждой таблицей — 16 байт счётчиков кодов
+            // и сами значения.
+            let mut inner = 0usize;
+            while inner < payload.len() {
+                let info = payload[inner];
+                inner += 1;
+                if inner + 16 > payload.len() {
+                    return None;
+                }
+                let bits = &payload[inner..inner + 16];
+                inner += 16;
+                let count: usize = bits.iter().map(|value| *value as usize).sum();
+                if inner + count > payload.len() {
+                    return None;
+                }
+                inner += count;
+                found = true;
+                let (dc, ac) = (info >> 4, info & 0x0F);
+                let known = STANDARD_BITS
+                    .iter()
+                    .find(|(_, table_dc, table_ac)| *table_dc == dc && *table_ac == ac);
+                if let Some((expected, _, _)) = known {
+                    if expected != bits {
+                        standard = false;
+                    }
+                }
+            }
+        }
+        at += length;
+    }
+    if found {
+        Some(standard)
+    } else {
+        None
+    }
+}
+

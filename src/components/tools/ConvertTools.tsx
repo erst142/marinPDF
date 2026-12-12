@@ -506,8 +506,8 @@ export function FromPdfTool({ onClose, target }: ToolProps & { target: Target })
 
   return (
     <ToolPanel
-      title={t(meta.title)}
-      description={t(meta.description)}
+      title={meta.title}
+      description={meta.description}
       icon={meta.icon}
       operation={operation}
       onRun={run}

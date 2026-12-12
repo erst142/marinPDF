@@ -224,8 +224,8 @@ export function TranslateTool({ onClose }: { onClose: () => void }) {
     <>
       <ToolPanel
         wide
-        title={t('catalog.tool.translate.title')}
-      description={t('tools.translate.description')}
+        title="catalog.tool.translate.title"
+      description="tools.translate.description"
       icon={<Languages className="h-3.5 w-3.5" />}
       operation={operation}
       onRun={run}

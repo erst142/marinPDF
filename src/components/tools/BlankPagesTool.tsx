@@ -82,8 +82,8 @@ export function BlankPagesTool({ onClose }: ToolProps) {
   return (
     <ToolPanel
       wide
-      title={t('tools.blank.title')}
-      description={t('tools.blank.description')}
+      title="tools.blank.title"
+      description="tools.blank.description"
       icon={<FileX className="h-3.5 w-3.5" />}
       operation={operation}
       onRun={() => void (found.length === 0 ? find() : remove())}

@@ -19,6 +19,12 @@
  *    `// lang-allow: причина`. Список исключений в одном файле разъезжался
  *    бы с кодом, а причина на месте видна тому, кто правит строку.
  *
+ * 3. **Ключ словаря, переданный как надпись.** Надпись — это
+ *    `t('ключ')`, а не сам ключ. Ключ, отданный компоненту, который ждёт
+ *    строку, человек увидит целиком: «tools.optimize.compress.title». Тип
+ *    реквизита решает: объявленный как `MessageKey`, компонент переводит
+ *    ключ сам — это в порядке.
+ *
  * Запуск: `node scripts/check-lang.mjs`.
  */
 
@@ -266,6 +272,126 @@ for (const file of walk(SRC)) {
   const code = readFileSync(file, 'utf8');
   for (const hit of leftovers(code)) {
     problems.push(`${rel}:${hit.line} — ${hit.text}`);
+  }
+}
+
+// --- Ключ словаря, переданный как надпись ---
+//
+// Ключ в реквизите, который ждёт строку, — это надпись ключом: человек
+// видит «tools.optimize.compress.title» вместо «Сжать PDF». Сверяем тип
+// реквизита: объявленный как `MessageKey`, компонент переводит ключ сам.
+const KEY_LITERAL = /["'`]([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)["'`]/g;
+
+/** Ключи, которые встречаются в файле строкой. */
+function keyLiterals(code, known) {
+  const found = new Set();
+  for (const match of code.matchAll(KEY_LITERAL)) {
+    if (known.has(match[1])) found.add(match[1]);
+  }
+  return found;
+}
+
+/** Ключ внутри вызова перевода — это и есть правильный вызов. */
+function insideTranslation(literal) {
+  const parent = literal.parent;
+  return (
+    ts.isCallExpression(parent) &&
+    ts.isIdentifier(parent.expression) &&
+    parent.expression.text === 't'
+  );
+}
+
+/**
+ * Реквизиты JSX, которым передали ключ словаря.
+ *
+ * Ключ может стоять прямо в реквизите, а может — внутри выражения
+ * («режим такой-то, иначе ключ»). Ключ внутри `t('…')` — правильный
+ * вызов, его пропускаем.
+ */
+function keyAttributes(sf, known) {
+  const hits = [];
+  const visit = (node) => {
+    if (ts.isJsxAttribute(node) && node.initializer) {
+      const literals = [];
+      const scan = (inner) => {
+        if (
+          ts.isStringLiteral(inner) &&
+          known.has(inner.text) &&
+          !insideTranslation(inner)
+        ) {
+          literals.push(inner.text);
+        }
+        ts.forEachChild(inner, scan);
+      };
+      scan(node.initializer);
+      if (literals.length) hits.push({ attr: node, literals });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return hits;
+}
+
+/**
+ * Реквизит ждёт ключ или надпись?
+ *
+ * `MessageKey` — объединение строковых литералов; реквизит, объявленный
+ * как `string`, ждёт уже переведённый текст.
+ */
+function expectsKey(checker, attr, element) {
+  const name = attr.name.text;
+  // Встроенный элемент (`div`, `span`): его реквизиты — строки.
+  if (ts.isIdentifier(element.tagName) && /^[a-z]/.test(element.tagName.text)) {
+    return false;
+  }
+  // Тип реквизитов компонента — первый параметр его сигнатуры вызова.
+  // Тип самого элемента бесполезен: у любого элемента есть `title` от DOM.
+  const symbol = checker.getSymbolAtLocation(element.tagName);
+  if (!symbol) return true;
+  const component = checker.getTypeOfSymbolAtLocation(symbol, element);
+  const signature = component.getCallSignatures()[0];
+  const parameter = signature?.getParameters()[0];
+  if (!parameter) return true;
+  const props = checker.getTypeOfSymbolAtLocation(parameter, element);
+  const prop = props.getProperty(name);
+  if (!prop) return false;
+  const type = checker.getTypeOfSymbolAtLocation(prop, element);
+  const parts = type.isUnion() ? type.types : [type];
+  const real = parts.filter(
+    (part) => !(part.flags & ts.TypeFlags.Undefined) && !(part.flags & ts.TypeFlags.Null),
+  );
+  if (real.length === 0) return true;
+  return real.every((part) =>
+    part.isUnion() ? part.types.every((inner) => inner.isStringLiteral()) : part.isStringLiteral(),
+  );
+}
+
+const known = new Set(seen.keys());
+const candidates = [];
+for (const file of walk(SRC)) {
+  const rel = relative(ROOT, file).split(sep).join('/');
+  if (rel.startsWith(DICT_PREFIX)) continue;
+  const code = readFileSync(file, 'utf8');
+  if (keyLiterals(code, known).size) candidates.push({ file, rel, code });
+}
+
+if (candidates.length) {
+  const config = ts.readConfigFile(join(ROOT, 'tsconfig.json'), ts.sys.readFile);
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, ROOT);
+  const program = ts.createProgram(parsed.fileNames, parsed.options);
+  const checker = program.getTypeChecker();
+  for (const item of candidates) {
+    const sf = program.getSourceFile(item.file);
+    if (!sf) continue;
+    for (const hit of keyAttributes(sf, known)) {
+      if (expectsKey(checker, hit.attr, hit.attr.parent.parent)) continue;
+      const { line } = sf.getLineAndCharacterOfPosition(hit.attr.getStart(sf));
+      for (const key of hit.literals) {
+        problems.push(
+          `${item.rel}:${line + 1} — ключ «${key}» передан как надпись: нужен t('${key}')`,
+        );
+      }
+    }
   }
 }
 

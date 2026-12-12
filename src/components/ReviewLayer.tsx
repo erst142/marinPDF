@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import type { ReviewThread } from '../api/types';
 import { useReview } from '../app/review';
+import { undoInField, useTextHistory } from '../app/textundo';
 import { useView } from '../app/view';
 import { useLang } from '../lang/react';
 import { ContextMenu, type MenuAction, type MenuPosition } from './ContextMenu';
@@ -134,6 +135,8 @@ function DraftComposer({ boxes, scale }: { boxes: SheetBox[]; scale: number }) {
   const review = useReview();
   const draft = view.reviewDraft;
   const [text, setText] = useState('');
+  // История набора: своя отмена браузера в контролируемом поле не работает.
+  const history = useTextHistory();
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const shell = useRef<HTMLDivElement>(null);
@@ -206,9 +209,15 @@ function DraftComposer({ boxes, scale }: { boxes: SheetBox[]; scale: number }) {
           value={text}
           rows={3}
           placeholder={t('editor.review.draft.placeholder')}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value;
+            history.record(text, next);
+            setText(next);
+          }}
           onKeyDown={(event) => {
             event.stopPropagation();
+            // Ctrl+Z в поле отменяет набор, а не правку документа.
+            if (undoInField(event, history, text, setText)) return;
             if (event.key === 'Escape') view.setReviewDraft(null);
             if (event.key === 'Enter' && !event.shiftKey && !isComposingEvent(event.nativeEvent)) {
               event.preventDefault();

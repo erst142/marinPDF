@@ -14,6 +14,7 @@ import { Replace } from 'lucide-react';
 import * as api from '../api/client';
 import type { TextReplaceReport } from '../api/types';
 import { useStore } from '../app/store';
+import { undoInField, useTextHistory } from '../app/textundo';
 import { useView } from '../app/view';
 import { useLang } from '../lang/react';
 import { Button, Checkbox, Dialog, Field, TextInput, useExit } from './ui';
@@ -75,6 +76,9 @@ export function FindReplaceDialog({ onClose }: { onClose: () => void }) {
 
   const [find, setFind] = useState('');
   const [replacement, setReplacement] = useState('');
+  // История набора: своя отмена браузера в контролируемом поле не работает.
+  const findHistory = useTextHistory();
+  const replaceHistory = useTextHistory();
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [wholeDocument, setWholeDocument] = useState(false);
   const [matches, setMatches] = useState<Match[]>([]);
@@ -208,12 +212,27 @@ export function FindReplaceDialog({ onClose }: { onClose: () => void }) {
         <Field label={t('editor.find.findLabel')} htmlFor="mp-find-field">
           <TextInput
             value={find}
-            onChange={setFind}
+            onChange={(next) => {
+              findHistory.record(find, next);
+              setFind(next);
+            }}
+            onKeyDown={(event) => {
+              if (undoInField(event, findHistory, find, setFind)) return;
+            }}
             placeholder={t('editor.find.findPlaceholder')}
           />
         </Field>
         <Field label={t('editor.find.replaceLabel')} htmlFor="mp-replace-field">
-          <TextInput value={replacement} onChange={setReplacement} />
+          <TextInput
+            value={replacement}
+            onChange={(next) => {
+              replaceHistory.record(replacement, next);
+              setReplacement(next);
+            }}
+            onKeyDown={(event) => {
+              if (undoInField(event, replaceHistory, replacement, setReplacement)) return;
+            }}
+          />
         </Field>
         <Checkbox
           checked={caseSensitive}

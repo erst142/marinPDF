@@ -39,6 +39,7 @@ import * as api from '../api/client';
 import type { FormFieldDto } from '../api/types';
 import { useLang } from '../lang/react';
 import { useStore, type WriteBack } from './store';
+import { createTextHistory, type TextHistory } from './textundo';
 import { useView } from './view';
 
 /** Включено ли состояние «включено» у кнопки. */
@@ -58,6 +59,10 @@ interface FormsValue {
   saving: boolean;
   /** Записать значение поля. */
   setValue: (id: string, value: string) => void;
+  /** Отменить набор в поле: вернуть прежнее значение. */
+  undoValue: (id: string) => boolean;
+  /** Вернуть отменённое в поле. */
+  redoValue: (id: string) => boolean;
   /** Записать изменённые поля в документ. */
   save: () => Promise<boolean>;
   /** Соседнее поле по порядку — для перехода по Tab. */
@@ -210,7 +215,15 @@ export function FormsProvider({ children }: { children: ReactNode }) {
     };
   }, [path, password, docId, notify, setFormMode, t]);
 
-  const setValue = useCallback(
+  // История набора по полю: своя отмена браузера в контролируемом поле не
+  // работает, а значения живут здесь — значит, и история здесь.
+  const history = useRef(new Map<string, TextHistory>());
+  // Текущие значения — по ссылке: `setValue` должен знать прежнее значение,
+  // а состояние обновится только после рендера.
+  const valuesRef = useRef(values);
+  valuesRef.current = values;
+
+  const applyValue = useCallback(
     (id: string, value: string) => {
       setValues((current) => ({ ...current, [id]: value }));
       if (!docId) return;
@@ -220,6 +233,50 @@ export function FormsProvider({ children }: { children: ReactNode }) {
       }));
     },
     [docId, setPending],
+  );
+
+  /** История набора поля: своя на каждый идентификатор. */
+  const historyOf = useCallback((id: string) => {
+    const entry = history.current.get(id);
+    if (entry) return entry;
+    const created = createTextHistory();
+    history.current.set(id, created);
+    return created;
+  }, []);
+
+  const setValue = useCallback(
+    (id: string, value: string) => {
+      // Прежнее значение уходит в историю: по нему отмена вернёт поле назад.
+      historyOf(id).record(valuesRef.current[id] ?? '', value);
+      applyValue(id, value);
+    },
+    [applyValue, historyOf],
+  );
+
+  /** Отменить набор в поле. */
+  const undoValue = useCallback(
+    (id: string) => {
+      const entry = history.current.get(id);
+      if (!entry) return false;
+      const previous = entry.undo(valuesRef.current[id] ?? '');
+      if (previous === undefined) return false;
+      applyValue(id, previous);
+      return true;
+    },
+    [applyValue],
+  );
+
+  /** Вернуть отменённое в поле. */
+  const redoValue = useCallback(
+    (id: string) => {
+      const entry = history.current.get(id);
+      if (!entry) return false;
+      const next = entry.redo(valuesRef.current[id] ?? '');
+      if (next === undefined) return false;
+      applyValue(id, next);
+      return true;
+    },
+    [applyValue],
   );
 
   /**
@@ -339,6 +396,8 @@ export function FormsProvider({ children }: { children: ReactNode }) {
       dirty: Object.keys(pending[docId ?? ''] ?? {}).length > 0,
       saving,
       setValue,
+      undoValue,
+      redoValue,
       save,
       tabTarget,
       register,
@@ -352,6 +411,8 @@ export function FormsProvider({ children }: { children: ReactNode }) {
       docId,
       saving,
       setValue,
+      undoValue,
+      redoValue,
       save,
       tabTarget,
       register,

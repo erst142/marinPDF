@@ -504,7 +504,7 @@ export function SplitTool({ onClose }: ToolProps) {
   return (
     <ToolPanel
       title="tools.organize.split.title"
-      description={t('tools.organize.split.description', { pages: pagesLabel(total) })}
+      descriptionText={t('tools.organize.split.description', { pages: pagesLabel(total) })}
       icon={<Scissors className="h-3.5 w-3.5" />}
       operation={operation}
       onRun={run}
@@ -680,11 +680,9 @@ export function PageSelectionTool({
 
   return (
     <ToolPanel
-      title={isExtract ? t('tools.organize.extract.title') : t('tools.organize.delete.title')}
+      title={isExtract ? 'tools.organize.extract.title' : 'tools.organize.delete.title'}
       description={
-        isExtract
-          ? t('tools.organize.extract.description')
-          : t('tools.organize.delete.description')
+        isExtract ? 'tools.organize.extract.description' : 'tools.organize.delete.description'
       }
       icon={
         isExtract ? (

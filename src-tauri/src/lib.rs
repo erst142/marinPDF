@@ -412,6 +412,7 @@ pub fn run() {
             commands::rotate_pages,
             // --- оптимизация ---
             commands::compress_document,
+            commands::estimate_compressed_size,
             commands::compress_to_target_size,
             commands::repair_document,
             // --- редактирование ---
@@ -508,6 +509,8 @@ pub fn run() {
             commands::download_translation_model,
             commands::remove_translation_model,
             // --- менеджер моделей ---
+            commands::ai_settings,
+            commands::ai_set_settings,
             commands::ai_manager_view,
             commands::ai_install_model,
             commands::ai_forget_model,

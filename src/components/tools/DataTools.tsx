@@ -146,8 +146,8 @@ export function TablesTool({ onClose }: ToolProps) {
   return (
     <ToolPanel
       wide
-      title={t('catalog.action.tables')}
-      description={t('tools.data.tablesDescription')}
+      title="catalog.action.tables"
+      description="tools.data.tablesDescription"
       icon={<Table className="h-3.5 w-3.5" />}
       operation={scan}
       onRun={doScan}

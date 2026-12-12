@@ -24,8 +24,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::error::{AppError, AppResult};
 use crate::ops::{
-    annotate, bates, batch, blank, convert_from, convert_to, crossref, diff, edit, explorer, forms,
-    glossary, info,
+    annotate, bates, batch, blank, convert_from, convert_to, crossref, diff, edit, explorer, forecast,
+    forms, glossary, info,
     notify, ocr, office, optimize, organize, privacy, progress, search, secure, shell_job, shellext, tables,
     terms, translate, OpOutcome, SourceRef,
 };
@@ -827,6 +827,22 @@ pub async fn compress_document(
     op_job(app, registry, job_id, "compress", "страниц", move |watch| {
         let target = output_for(&output, &source.as_path(), "сжато", "pdf")?;
         optimize::compress_watched(&source, &options.unwrap_or_default(), &target, watch)
+    })
+    .await
+}
+
+/// Прогноз размера файла после сжатия: сколько примерно будет весить
+/// результат при выбранных параметрах.
+///
+/// Считает ядро, а не интерфейс: клиент не знает ни числа пикселей картинок,
+/// ни их разрешения на странице, а без этого прогноз был бы догадкой.
+#[tauri::command]
+pub async fn estimate_compressed_size(
+    source: SourceRef,
+    options: Option<optimize::CompressOptions>,
+) -> AppResult<forecast::SizeForecast> {
+    blocking(move || {
+        forecast::estimate_size(&source, &options.unwrap_or_default())
     })
     .await
 }
@@ -2298,6 +2314,22 @@ pub async fn remove_translation_model(
 // ---------------------------------------------------------------------------
 // Менеджер моделей
 // ---------------------------------------------------------------------------
+
+/// Настройки ИИ: мастер-выключатель и место счёта.
+///
+/// Значение отдаётся отдельно от окна менеджера: переключатель нужен и
+/// когда окно не открыто, — перевод, распознавание и поиск границ должны
+/// знать о нём сами.
+#[tauri::command]
+pub async fn ai_settings() -> AppResult<ai::AiSettings> {
+    blocking(move || Ok(ai::settings())).await
+}
+
+/// Записывает настройки ИИ и отдаёт то, что записалось.
+#[tauri::command]
+pub async fn ai_set_settings(settings: ai::AiSettings) -> AppResult<ai::AiSettings> {
+    blocking(move || ai::set_settings(settings)).await
+}
 
 /// Окно менеджера: профиль машины плюс список моделей одной способности.
 #[tauri::command]

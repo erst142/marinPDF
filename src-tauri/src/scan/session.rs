@@ -27,7 +27,9 @@ use crate::ops::{OpOutcome, Timer};
 use crate::pdfdoc::{self, Rect};
 use crate::util;
 
+use super::ai_page;
 use super::detect::{self, QualityReport};
+use super::dewarp;
 use super::enhance::{self, EnhanceOptions, ScanFilter};
 use super::geometry::{self, Point, Quad};
 
@@ -68,6 +70,21 @@ pub struct ProcessOptions {
     /// Предел поворота при выравнивании строк, градусы.
     #[serde(default = "default_max_skew")]
     pub max_skew: f32,
+    /// Выравнивать освещение: убрать тень от руки и перепад света.
+    ///
+    /// Снимок с телефона почти всегда снят при неравномерном свете, и без
+    /// этого шага бумага остаётся серой с одной стороны и белой с другой.
+    /// Скан со стекла шаг почти не трогает: там бумага и так ровная, и
+    /// выравнивать нечего.
+    #[serde(default = "yes")]
+    pub illumination: bool,
+    /// Выпрямлять изогнутый лист.
+    ///
+    /// Лист из книги или согнутый пополам снимок идёт дугой, и распознавание
+    /// на дуге читает хуже, чем на прямой. Изгиб считается по строкам текста,
+    /// поэтому на странице без текста выпрямление ничего не делает.
+    #[serde(default = "yes")]
+    pub dewarp: bool,
 }
 
 /// Предел выравнивания строк, градусы.
@@ -93,6 +110,8 @@ impl Default for ProcessOptions {
         ProcessOptions {
             enhance: EnhanceOptions::default(),
             max_skew: default_max_skew(),
+            illumination: true,
+            dewarp: true,
         }
     }
 }
@@ -100,6 +119,43 @@ impl Default for ProcessOptions {
 // ---------------------------------------------------------------------------
 // Обработка
 // ---------------------------------------------------------------------------
+
+/// Обработанная страница: картинка и фильтр, которым она обработана.
+///
+/// Фильтр живёт рядом с картинкой, потому что при «Авто» он выбирается по
+/// содержимому страницы, а не задаётся человеком заранее. По нему решается,
+/// упаковывать ли страницу одним битом на пиксель, и решать это надо по
+/// факту, а не по пожеланию.
+pub struct ProcessedPage {
+    /// Картинка после обработки.
+    pub image: DynamicImage,
+    /// Фильтр, которым обработана страница.
+    pub filter: ScanFilter,
+}
+
+/// Дальнейшая обработка: выравнивание освещения и фильтр.
+///
+/// Общая часть для обоих путей — из файла и из уже загруженной картинки:
+/// порядок шагов обязан совпадать, иначе предпросмотр показывал бы не то,
+/// что уедет в документ.
+fn finish(straight: DynamicImage, page: &ScanPage, options: &ProcessOptions) -> ProcessedPage {
+    // Выравнивание освещения идёт после геометрии, а не до: поворот
+    // заливает открывшиеся углы белым, и белая заливка попала бы в оценку
+    // бумаги — поле сдвинулось бы и тень ушла бы не до конца.
+    let lit = if options.illumination {
+        match enhance::normalize_illumination(&straight) {
+            Some(image) => image,
+            None => straight,
+        }
+    } else {
+        straight
+    };
+    let filtered = enhance::apply_filtered(&lit, &page_enhance(page, options));
+    ProcessedPage {
+        image: filtered.image,
+        filter: filtered.filter,
+    }
+}
 
 /// Прогоняет страницу через весь конвейер.
 ///
@@ -110,10 +166,13 @@ impl Default for ProcessOptions {
 /// 2. **Поворот на четверти** — перестановка пикселей без потерь; выполняется
 ///    до выравнивания, иначе оценка наклона искала бы строки в перевёрнутом
 ///    изображении.
-/// 3. **Выравнивание строк** — оставшийся мелкий угол.
-/// 4. **Фильтр** — последним, уже по выпрямленному изображению: пороги
+/// 3. **Выпрямление изгиба** — дуга, по которой идут строки изогнутого листа.
+///    До выравнивания: у изогнутого листа строки дугой, и оценка наклона по
+///    горизонтальной проекции мечется между ними.
+/// 4. **Выравнивание строк** — оставшийся мелкий угол.
+/// 5. **Фильтр** — последним, уже по выпрямленному изображению: пороги
 ///    бинаризации, рассчитанные до поворота, после интерполяции поплыли бы.
-pub fn process(page: &ScanPage, options: &ProcessOptions) -> AppResult<DynamicImage> {
+pub fn process(page: &ScanPage, options: &ProcessOptions) -> AppResult<ProcessedPage> {
     let path = Path::new(&page.source);
     let source = geometry::open_photo_cached(path)?;
 
@@ -126,15 +185,35 @@ pub fn process(page: &ScanPage, options: &ProcessOptions) -> AppResult<DynamicIm
     // 2. Поворот на прямые углы.
     let rotated = geometry::rotate_quarter(&cropped, page.rotation);
 
-    // 3. Выравнивание строк.
-    let straight = if page.deskew {
-        geometry::deskew(&rotated, options.max_skew).0
+    // 3. Выпрямление изгиба.
+    //
+    // Именно здесь, а не после выравнивания строк: у изогнутого листа
+    // строки идут дугой, и оценка наклона по горизонтальной проекции
+    // мечется между ними. Сначала дуга straightened, потом ищется наклон.
+    let unbent = if options.dewarp {
+        // Сначала сеть: сильный изгиб она выпрямляет заметно лучше
+        // классики. Модели нет, человек её запретил или страница
+        // альбомная — тогда классический приём, по строкам текста.
+        match ai_page::dewarp(&rotated) {
+            Ok(image) => image,
+            Err(_) => match dewarp::dewarp(&rotated) {
+                Some((image, _)) => image,
+                None => rotated,
+            },
+        }
     } else {
         rotated
     };
 
-    // 4. Фильтр.
-    Ok(enhance::apply(&straight, &page_enhance(page, options)))
+    // 4. Выравнивание строк.
+    let straight = if page.deskew {
+        geometry::deskew(&unbent, options.max_skew).0
+    } else {
+        unbent
+    };
+
+    // 5. Освещение и фильтр.
+    Ok(finish(straight, page, options))
 }
 
 /// Настройки фильтра для конкретной страницы.
@@ -201,7 +280,7 @@ pub fn preview(page: &ScanPage, options: &ProcessOptions, max_side: u32) -> AppR
         deskew: page.deskew,
     };
 
-    let processed = process_in_memory(&small, &scaled_page, options)?;
+    let processed = process_in_memory(&small, &scaled_page, options)?.image;
     let (width, height) = (processed.width(), processed.height());
 
     let mut buffer: Vec<u8> = Vec::new();
@@ -227,18 +306,26 @@ fn process_in_memory(
     source: &DynamicImage,
     page: &ScanPage,
     options: &ProcessOptions,
-) -> AppResult<DynamicImage> {
+) -> AppResult<ProcessedPage> {
     let cropped = match page.quad {
         Some(quad) => geometry::perspective_correct(source, quad, None)?,
         None => source.clone(),
     };
     let rotated = geometry::rotate_quarter(&cropped, page.rotation);
-    let straight = if page.deskew {
-        geometry::deskew(&rotated, options.max_skew).0
+    let unbent = if options.dewarp {
+        match dewarp::dewarp(&rotated) {
+            Some((image, _)) => image,
+            None => rotated,
+        }
     } else {
         rotated
     };
-    Ok(enhance::apply(&straight, &page_enhance(page, options)))
+    let straight = if page.deskew {
+        geometry::deskew(&unbent, options.max_skew).0
+    } else {
+        unbent
+    };
+    Ok(finish(straight, page, options))
 }
 
 /// Анализирует снимок: где границы листа и годится ли он для распознавания.
@@ -407,11 +494,23 @@ pub fn filtered_frame(
     };
     // Параметры фильтра — те же, что в предпросмотре: шторка «до / после»
     // обязана показывать ровно то, что уедет в документ.
+    let illumination = options.as_ref().map(|o| o.illumination).unwrap_or(true);
     let enhance = EnhanceOptions {
         filter,
         ..options.unwrap_or_default().enhance
     };
-    let filtered = enhance::apply(&piece, &enhance);
+    // Шторка обязана показывать ровно то, что уедет в документ, поэтому
+    // выравнивание освещения здесь тоже применяется: иначе сравнение
+    // «до / после» обещало бы не тот результат.
+    let lit = if illumination {
+        match enhance::normalize_illumination(&piece) {
+            Some(image) => image,
+            None => piece,
+        }
+    } else {
+        piece
+    };
+    let filtered = enhance::apply(&lit, &enhance);
 
     let mut buffer: Vec<u8> = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::Cursor::new(&mut buffer), 85)
@@ -570,7 +669,8 @@ impl Default for ExportOptions {
 /// снимки с телефона, а разрешение у них разное (у снимка его нет вовсе).
 ///
 /// Заявленное в задании разрешение для этого не годится: драйвер может
-/// молча взять своё (см. комментарий выше), и тогда лист в PDF получает неверный физический размер.
+/// молча взять своё (см. `docs/грабли.md`, «WIA: разрешение задаётся раньше
+/// границ области»), и тогда лист в PDF получает неверный физический размер.
 fn applied_dpi_by_file() -> &'static Mutex<HashMap<String, u32>> {
     static APPLIED: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
     APPLIED.get_or_init(|| Mutex::new(HashMap::new()))
@@ -634,18 +734,21 @@ pub fn export_pdf(
 
     for page in pages {
         let processed = match process(page, &options.process) {
-            Ok(image) => image,
+            Ok(processed) => processed,
             Err(error) => {
                 notes.push(format!("{}: пропущена ({error})", page.source));
                 continue;
             }
         };
 
-        let bilevel = page.filter == ScanFilter::BlackAndWhite;
+        // Режим упаковки — по фильтру, который реально применился. При
+        // «Авто» это не то, что человек выбрал в списке, а то, что подошло
+        // странице; упаковывать битовым то, что оказалось полутоном, нельзя.
+        let bilevel = processed.filter == ScanFilter::BlackAndWhite;
         let embedded = if bilevel {
-            imaging::embed_bilevel(&mut doc, &processed.to_luma8(), 127)?
+            imaging::embed_bilevel(&mut doc, &processed.image.to_luma8(), 127)?
         } else {
-            imaging::embed_dynamic(&mut doc, &processed, Some(options.jpeg_quality))?
+            imaging::embed_dynamic(&mut doc, &processed.image, Some(options.jpeg_quality))?
         };
 
         // Пиксели переводим в пункты через разрешение, которое в итоге
@@ -767,7 +870,7 @@ pub fn export_images(
 
     for (index, page) in pages.iter().enumerate() {
         let processed = match process(page, &options.process) {
-            Ok(image) => image,
+            Ok(processed) => processed.image,
             Err(error) => {
                 notes.push(format!("Страница {}: пропущена ({error})", index + 1));
                 continue;
@@ -963,7 +1066,7 @@ mod tests {
         };
 
         let result = process(&page, &ProcessOptions::default()).unwrap();
-        assert!(result.width() > 100 && result.height() > 100);
+        assert!(result.image.width() > 100 && result.image.height() > 100);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

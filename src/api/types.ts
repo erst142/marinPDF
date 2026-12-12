@@ -354,6 +354,20 @@ export interface CompressReport {
   imagesBilevel: number;
 }
 
+/** Прогноз: сколько примерно будет весить файл после сжатия. */
+export interface SizeForecast {
+  /** Размер исходного файла. */
+  originalSize: number;
+  /** Ожидаемый размер результата. */
+  estimatedSize: number;
+  /** Картинок, которые по прогнозу пережмутся. */
+  imagesReshaped: number;
+  /** Картинок, которые останутся как есть. */
+  imagesKept: number;
+  /** Оценка приблизительная: точный размер узнать можно только сжав. */
+  approximate: boolean;
+}
+
 /** Сжатие до целевого размера: «влезть в 1 МБ». */
 export interface TargetCompressOptions {
   targetBytes: number;
@@ -2657,6 +2671,16 @@ export interface QualityReport {
   brightness: number;
   isBlurry: boolean;
   isTooDark: boolean;
+  /** Разброс яркости по странице: насколько она вообще не пустая. */
+  contrast: number;
+  /** Доля выбитых в белое мест: блик от вспышки или лампы. */
+  glare: number;
+  /** Строк текста, найденных на странице. */
+  textLines: number;
+  /** Есть ли на странице что читать. */
+  hasText: boolean;
+  /** Блики есть — часть текста могла выгореть. */
+  isGlare: boolean;
   warnings: string[];
 }
 
@@ -2669,7 +2693,7 @@ export interface PageAnalysis {
   previewDataUrl: string;
 }
 
-export type ScanFilter = 'original' | 'magic-color' | 'black-and-white' | 'grayscale';
+export type ScanFilter = 'auto' | 'original' | 'magic-color' | 'black-and-white' | 'grayscale';
 
 export interface ScanPage {
   id: string;
@@ -2689,6 +2713,10 @@ export interface ScanProcessOptions {
   saturate?: boolean;
   binarizationStrength?: number;
   maxSkew?: number;
+  /** Выравнивать освещение: убрать тень от руки и перепад света. */
+  illumination?: boolean;
+  /** Выпрямлять изогнутый лист. */
+  dewarp?: boolean;
 }
 
 /**
@@ -2734,13 +2762,42 @@ export interface PagePreview {
 // ---------------------------------------------------------------------------
 
 /** К чему относится модель. */
-export type AiCapability = 'translate' | 'ocr' | 'page-detection' | 'layout';
+export type AiCapability =
+  | 'translate'
+  | 'ocr'
+  | 'page-detection'
+  | 'layout'
+  | 'dewarp';
 
 /** Чем модель исполняется. */
 export type AiRuntime = 'onnx' | 'windows-builtin' | 'open-ai-compatible' | 'cloud' | 'firefox';
 
 /** Откуда модель взялась. */
 export type AiOrigin = 'catalog' | 'system' | 'user-file' | 'user-endpoint' | 'discovered';
+
+/**
+ * Как приложение пользуется нейросетями — мастер-выключатель.
+ *
+ * «Никогда» запрещает локальные модели целиком: и поиск границ нейросетью,
+ * и PP-OCR, и разметку страницы, и переводчики на весах. Службы — и
+ * облачные, и локальные серверы — под запрет не попадают: это отдельные
+ * программы, которые человек настроил сам.
+ */
+export type AiUsage = 'auto' | 'never';
+
+/**
+ * Чем считать модели ONNX.
+ *
+ * «Авто» — крупные модели перевода на видеокарте, мелкие на процессоре:
+ * пересылка весов туда и обратно съедает выигрыш на мелких моделях.
+ */
+export type AiExecutionProvider = 'auto' | 'cpu' | 'direct-ml';
+
+/** Настройки ИИ: мастер-выключатель и место счёта. */
+export interface AiSettings {
+  usage: AiUsage;
+  executionProvider: AiExecutionProvider;
+}
 
 /**
  * Приговор о совместимости. Считает ядро, а не окно: правило «сколько памяти

@@ -2,7 +2,7 @@
 name = "marinpdf"
 # Версия бинарника — как в `tauri.conf.json`: иначе сборка называет себя
 # одним номером, а приложение — другим.
-version = "0.1.6"
+version = "0.1.7"
 description = "marinPDF — локальный офлайн-комбайн для работы с PDF"
 authors = ["marinPDF"]
 # Лицензия проекта — Apache-2.0: с явным патентным явлением и требованием
@@ -64,6 +64,11 @@ lopdf = { version = "0.47", features = ["embed_image", "font_embedding"] }
 # прямо в контекст устройства Windows. На ней держится печать: движок сам
 # переводит вектор PDF в команды принтера, без промежуточной картинки.
 pdfium-render = { version = "0.9.6", features = ["pdfium_use_win32"] }
+
+# linkify: поиск адресов и почты в текстовом слое. Крейт сам режет границы
+# ссылки — хвостовая точка, запятая, закрывающая скобка, — иначе адрес из PDF
+# пришлось бы чистить руками, и каждая чистка была бы отдельной ошибкой.
+linkify = "0.12"
 
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "bmp", "webp", "gif"] }
 ttf-parser = "0.25"
@@ -183,7 +188,13 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 # ONNX Runtime. Выбран вместо candle: у Marian в candle нет готового токенизатора
 # (SentencePiece требует отдельной конвертации), а в ONNX-сборках Xenova
 # `tokenizer.json` лежит рядом с самой моделью.
-ort = "2.0.0-rc.15"
+#
+# Фича `directml` включает обвязку провайдера DirectML — считать крупные
+# модели перевода на видеокарте. Сам бинарник ONNX Runtime от неё не меняется:
+# для Windows в таблице сборок `ort-sys` варианта «без провайдеров» нет
+# вовсе, и скачивается он и без фичи, и с ней — одна и та же сборка
+# `+directml`. Фича нужна ровно для того, чтобы появился Rust-обвязка.
+ort = { version = "2.0.0-rc.15", features = ["directml"] }
 # fancy-regex вместо onig: тот на чистом Rust, а onig — обёртка над
 # C-библиотекой, которую пришлось бы собирать компилятором MSVC.
 tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
@@ -322,6 +333,10 @@ webview2-com = "0.39"
 # Тесты собирают документы из настоящих картинок и заглядывают внутрь
 # получившихся архивов OOXML.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Корпус качества снимка строит синтетическую фотографию листа: без
+# перспективного искажения снимок не собрать. Крейт и так есть в
+# зависимостях — отдельная копия не собирается.
+imageproc = "0.27"
 # `rars` с умением писать: тест собирает rar-архив сам, чтобы проверить
 # чтение CBR без чужих файлов в репозитории.
 rars = { version = "0.13", default-features = false, features = ["encryption", "write"] }

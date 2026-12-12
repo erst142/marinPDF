@@ -16,9 +16,11 @@
 //! * средняя кнопка и «Ё» гасятся, пока пипетка активна: иначе колесо
 //!   закрывало бы вкладку браузера, а «ё» печаталась бы в чужом поле
 //!   ввода;
+//! * колесо не гасится никогда: прокрутка должна работать и в своём
+//!   окне, и в чужой программе;
 //! * `Enter` — взять, `Esc` — отмена, стрелки — сдвиг курсора на пиксель
 //!   (`Shift` — на десять);
-//! * колесо внутри окна — размер пробы: 1×1, 3×3, 5×5;
+//! * цифра `1`, `3` или `5` — размер пробы: 1×1, 3×3, 5×5;
 //! * `Ctrl+Alt+C` — включить пипетку из любой программы.
 //!
 //! ## Поток
@@ -32,26 +34,25 @@ pub mod magnifier;
 pub mod notify;
 pub mod sample;
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_OEM_3, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+    GetAsyncKeyState, RegisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_1,
+    VK_3, VK_5, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_OEM_3, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, EnumWindows, GetCursorPos, GetMessageW, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PeekMessageW,
-    PostThreadMessageW, SetCursorPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-    HC_ACTION, HHOOK, MSG, PM_REMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_HOTKEY, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEWHEEL,
-    WINDOW_LONG_PTR_INDEX, WS_EX_LAYERED,
+    CallNextHookEx, DispatchMessageW, GetAncestor, GetCursorPos, GetMessageW, GetWindowLongPtrW,
+    GetWindowThreadProcessId, PeekMessageW, PostThreadMessageW, SetCursorPos, SetWindowsHookExW,
+    TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, HC_ACTION, HHOOK, MSG,
+    PM_REMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WINDOW_LONG_PTR_INDEX,
+    WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 
 /// Номер горячей клавиши `Ctrl+Alt+C`.
@@ -71,6 +72,11 @@ const KEY_SHIFT: i32 = VK_SHIFT.0 as i32;
 
 /// «Ё» по физическому коду: в русской раскладке это «ё», в английской «~».
 const KEY_OEM_3: i32 = VK_OEM_3.0 as i32;
+
+/// Цифры выбора пробы: цифра совпадает с подписью в лупе («3» — квадрат 3×3).
+const KEY_PROBE_ONE: i32 = VK_1.0 as i32;
+const KEY_PROBE_THREE: i32 = VK_3.0 as i32;
+const KEY_PROBE_FIVE: i32 = VK_5.0 as i32;
 
 /// Сообщение «пора начинать выбор».
 const WM_APP_PICK: u32 = WM_APP + 1;
@@ -127,14 +133,14 @@ struct Flags {
     pick: AtomicBool,
     /// Средняя кнопка: взять цвет.
     pick_middle: AtomicBool,
-    /// Колесо: 1 — вверх, -1 — вниз.
-    wheel: AtomicI32,
+    /// Нажатие левой кнопки наше: отпускание тоже надо погасить.
+    press: AtomicBool,
 }
 
 static FLAGS: Flags = Flags {
     pick: AtomicBool::new(false),
     pick_middle: AtomicBool::new(false),
-    wheel: AtomicI32::new(0),
+    press: AtomicBool::new(false),
 };
 
 /// Поднять наблюдателя: горячая клавиша должна работать сразу.
@@ -328,7 +334,7 @@ fn run_session() -> Outcome {
         if unsafe { GetCursorPos(&mut point) }.is_err() {
             break Outcome::Cancelled;
         }
-        let inside = inside_own_window(point.x, point.y);
+        let inside = over_own_window(point.x, point.y);
 
         // Снимок экрана и цвет под курсором.
         capture.grab(point.x - magnifier::HALF, point.y - magnifier::HALF);
@@ -361,6 +367,18 @@ fn run_session() -> Outcome {
         }
         if keys.down(KEY_RETURN) {
             break Outcome::Picked(take_color(&capture, probe, point.x, point.y));
+        }
+        // Цифра выбирает размер пробы: «3» — квадрат 3×3. Раньше это было
+        // колесо, но колесо нужно для прокрутки — и в своём окне, и в
+        // чужой программе.
+        if keys.down(KEY_PROBE_ONE) {
+            probe = sample::Probe::Single;
+        }
+        if keys.down(KEY_PROBE_THREE) {
+            probe = sample::Probe::Box3;
+        }
+        if keys.down(KEY_PROBE_FIVE) {
+            probe = sample::Probe::Box5;
         }
 
         // Стрелки двигают курсор на пиксель: в тонкую линию иначе не
@@ -407,11 +425,6 @@ fn run_session() -> Outcome {
         {
             break Outcome::Picked(take_color(&capture, probe, point.x, point.y));
         }
-        let wheel = FLAGS.wheel.swap(0, Ordering::Relaxed);
-        if wheel != 0 {
-            probe = probe.step(wheel > 0);
-        }
-
         // Сообщения: горячая клавиша во время сессии — отмена.
         if pump_messages() {
             break Outcome::Cancelled;
@@ -471,15 +484,16 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 // Внутри окна приложения щелчок берёт цвет. Вне — проходит
                 // насквозь: человек переключает окна и вкладки, а цвет берёт
                 // средней кнопкой или с зажатой «Ё».
-                if inside_own_window(point.x, point.y) || key_held(KEY_OEM_3) {
+                if over_own_window(point.x, point.y) || key_held(KEY_OEM_3) {
                     FLAGS.pick.store(true, Ordering::Relaxed);
+                    FLAGS.press.store(true, Ordering::Relaxed);
                     return LRESULT(1);
                 }
             }
             WM_LBUTTONUP => {
                 // Отпускание гасим, если нажатие было наше: иначе чужое
                 // окно получит щелчок без нажатия.
-                if FLAGS.pick.load(Ordering::Relaxed) {
+                if FLAGS.press.swap(false, Ordering::Relaxed) {
                     return LRESULT(1);
                 }
             }
@@ -491,17 +505,6 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
             }
             WM_MBUTTONUP => {
                 return LRESULT(1);
-            }
-            WM_MOUSEWHEEL => {
-                let mut point = POINT::default();
-                let _ = GetCursorPos(&mut point);
-                // Колесо меняет размер пробы только над окном приложения:
-                // в чужой программе человек прокручивает страницу.
-                if inside_own_window(point.x, point.y) {
-                    let delta = (wparam.0 >> 16) as i16;
-                    FLAGS.wheel.store(if delta >= 0 { 1 } else { -1 }, Ordering::Relaxed);
-                    return LRESULT(1);
-                }
             }
             _ => {}
         }
@@ -519,11 +522,14 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         if message == WM_KEYDOWN || message == WM_KEYUP {
             let key = (lparam.0 as u32) & 0xFF;
             // Гасим клавиши, которыми управляет пипетка: иначе «ё»
-            // напечаталась бы в чужом поле ввода, а стрелки листали бы
-            // чужой документ.
+            // напечаталась бы в чужом поле ввода, стрелки листали бы
+            // чужой документ, а цифры попали бы в чужой текст.
             if key == KEY_OEM_3 as u32
                 || key == KEY_ESCAPE as u32
                 || key == KEY_RETURN as u32
+                || key == KEY_PROBE_ONE as u32
+                || key == KEY_PROBE_THREE as u32
+                || key == KEY_PROBE_FIVE as u32
                 || (KEY_LEFT as u32..=KEY_DOWN as u32).contains(&key)
             {
                 return LRESULT(1);
@@ -585,81 +591,32 @@ impl Keys {
     }
 }
 
-/// Прямоугольники наших окон.
-///
-/// Перечисление окон на каждый кадр лупы слишком дорого, поэтому список
-/// обновляется раз в четверть секунды: окно за это время успевает
-/// переехать или свернуться, но лупа не тормозит.
-struct OwnWindows {
-    /// Прямоугольники.
-    rects: Vec<RECT>,
-    /// Когда обновлён список.
-    at: Instant,
-}
-
-static OWN: Mutex<Option<OwnWindows>> = Mutex::new(None);
-
-/// Наши окна: в них щелчок означает «взять цвет».
-fn own_rects() -> Vec<RECT> {
-    let mut guard = OWN.lock().unwrap();
-    let fresh = guard
-        .as_ref()
-        .map(|windows| windows.at.elapsed() < Duration::from_millis(250))
-        .unwrap_or(false);
-    if !fresh {
-        *guard = Some(OwnWindows {
-            rects: collect_own_windows(),
-            at: Instant::now(),
-        });
-    }
-    guard
-        .as_ref()
-        .map(|windows| windows.rects.clone())
-        .unwrap_or_default()
-}
-
 /// Курсор над окном приложения?
-fn inside_own_window(x: i32, y: i32) -> bool {
-    own_rects()
-        .iter()
-        .any(|rect| x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom)
-}
-
-/// Перечислить окна нашего процесса.
-fn collect_own_windows() -> Vec<RECT> {
-    let mut rects: Vec<RECT> = Vec::new();
+///
+/// Проверяем не прямоугольник нашего окна, а то окно, что лежит под
+/// курсором. По прямоугольникам выходило наоборот: браузер, лежащий
+/// поверх marinPDF, считался «нашим», и щелчок по вкладке гасился — а
+/// вместе с ним пипетка брала цвет и сбрасывалась.
+fn over_own_window(x: i32, y: i32) -> bool {
     unsafe {
-        let _ = EnumWindows(
-            Some(collect_window),
-            LPARAM(&mut rects as *mut Vec<RECT> as isize),
-        );
+        let hwnd = WindowFromPoint(POINT { x, y });
+        if hwnd.is_invalid() {
+            return false;
+        }
+        // Дочернее окно (WebView2) поднимаем до верхнего: своего
+        // процесса у него нет.
+        let root = GetAncestor(hwnd, GA_ROOT);
+        let top = if root.is_invalid() { hwnd } else { root };
+        let mut process = 0u32;
+        let _ = GetWindowThreadProcessId(top, Some(&mut process));
+        if process != process_id() {
+            return false;
+        }
+        // Слоёные и прозрачные окна — это наша лупа: сквозь них мышь
+        // проходит, и для человека это не окно приложения.
+        let style = GetWindowLongPtrW(top, GWLP_EXSTYLE) as u32;
+        style & (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) == 0
     }
-    rects
-}
-
-/// Собрать окна нашего процесса.
-unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let mut process = 0u32;
-    let _ = GetWindowThreadProcessId(hwnd, Some(&mut process));
-    if process != process_id() {
-        return BOOL(1);
-    }
-    // Слоёные окна — это наша лупа, а не окно приложения.
-    let style = GetWindowLongPtrW(hwnd, GWLP_EXSTYLE) as u32;
-    if style & WS_EX_LAYERED.0 != 0 {
-        return BOOL(1);
-    }
-    // Свёрнутое окно человек видит значком в панели задач: щелчок по
-    // нему должен доходить до панели, а не брать цвет.
-    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
-        return BOOL(1);
-    }
-    let mut rect = RECT::default();
-    if GetWindowRect(hwnd, &mut rect).is_ok() {
-        let list = &mut *(lparam.0 as *mut Vec<RECT>);
-        list.push(rect);
-    }
-    BOOL(1)
 }
 
 /// Номер процесса.

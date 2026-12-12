@@ -47,7 +47,7 @@ pub mod updates;
 
 use std::path::PathBuf;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 use catalog::{Capability, Runtime};
@@ -59,6 +59,86 @@ use registry::EndpointDialect;
 /// Единственное место, где это решается, — см. [`storage`].
 pub fn models_dir() -> PathBuf {
     storage::models_dir()
+}
+
+// ---------------------------------------------------------------------------
+// Настройки ИИ
+// ---------------------------------------------------------------------------
+
+/// Как приложение пользуется нейросетями.
+///
+/// Мастер-выключатель. «Никогда» означает одно: локальные модели не
+/// запускаются вовсе — ни поиск границ нейросетью, ни PP-OCR, ни разметка
+/// страницы, ни переводчики на весах.
+///
+/// Облачные службы и локальные серверы под него не попадают, и это не
+/// случайность, а решение: выключатель касается того, что считает **это**
+/// приложение на **этой** машине. Служба — отдельная программа, которую
+/// человек сам запустил и сам настроил; облачная — тем более. Запрещать
+/// перевод через DeepL, на который человек завёл ключ, потому что он
+/// выключил локальные модели, — значит ломать то, что он не трогал.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AiUsage {
+    /// Как получится: нейросети помогают там, где это уместно.
+    #[default]
+    Auto,
+    /// Никогда: локальные модели не запускаются.
+    Never,
+}
+
+/// Чем считать модели ONNX.
+///
+/// Видеокарта тут — не украшение, а отдельный путь исполнения: DirectML
+/// раскладывает граф на узлы сам, и несовместимый узел уезжает считаться на
+/// процессор. Поэтому «видеокарта» означает не «всё на видеокарте», а
+/// «провайдер подключён, а что он потянет — решает он сам».
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExecutionProvider {
+    /// Только процессор.
+    Cpu,
+    /// Видеокарта через DirectML; при любой неудаче — тихий откат.
+    DirectMl,
+    /// Решает ядро: крупные модели — на видеокарте, мелкие — на процессоре.
+    #[default]
+    Auto,
+}
+
+/// Настройки ИИ целиком: мастер-выключатель и место счёта.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSettings {
+    /// Как приложение пользуется нейросетями.
+    pub usage: AiUsage,
+    /// Чем считать модели ONNX.
+    pub execution_provider: ExecutionProvider,
+}
+
+/// Настройки ИИ, как их видит приложение.
+pub fn settings() -> AiSettings {
+    storage::ai_settings()
+}
+
+/// Записывает настройки ИИ и отдаёт то, что записалось.
+pub fn set_settings(settings: AiSettings) -> AppResult<AiSettings> {
+    storage::set_ai_settings(settings)
+}
+
+/// Разрешено ли запускать локальные нейросети.
+///
+/// Читается по требованию, но из памяти: переключатель меняют раз в полгода,
+/// а читать его на каждый абзац перевода — значит зрядить диск сотни раз на
+/// книгу. Файл — источник правды, память — его копия (см. [`storage`]).
+pub fn enabled() -> bool {
+    settings().usage != AiUsage::Never
+}
+
+/// Отказ «ИИ выключен» — теми же словами, что и любой другой отказ.
+pub fn disabled() -> AppError {
+    AppError::msg(
+        "ИИ выключен в настройках («Перевод и ИИ» → «Использовать нейросети» → «Никогда»).",
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -507,6 +587,7 @@ fn unload(entry: &catalog::CatalogEntry) {
         // снятия удалённая модель продолжала бы переводить из памяти.
         Contract::Firefox => crate::fxengine::unload_by_id(&entry.id),
         Contract::DocLayout => crate::ops::layout_ai::unload(),
+        Contract::Dewarp(_) => crate::scan::ai_page::unload(&entry.id),
         // Пары Opus-MT снимает `nmt::remove` выше, вместе с папкой.
         Contract::Marian => {}
     }

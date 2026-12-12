@@ -32,8 +32,10 @@
 //! почти каждый домашний МФУ. Различать строки в интерфейсе позволяет метка
 //! протокола, и она стоит прямо в имени.
 
+pub mod ai_page;
 pub mod backend;
 pub mod detect;
+pub mod dewarp;
 pub mod enhance;
 pub mod geometry;
 pub mod neural;

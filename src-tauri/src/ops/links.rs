@@ -18,6 +18,12 @@
 //!   нас выглядело бы поломкой. В файл они не пишутся, пока человек не попросит
 //!   ([`autolink`]).
 //!
+//! Адрес, перенесённый на следующую строку, — один адрес: «…/1382-4376-2026-»
+//! и «36-2-7-24» собираются вместе, и под ссылкой лежат обе части. Для этого
+//! страница собирается в блоки — строки, идущие одна под другой в одной
+//! колонке, — а в блоке адрес ищет крейт `linkify`: он умеет и находить
+//! границы ссылки, и отрезать от неё хвостовую точку.
+//!
 //! ## Что открывается
 //!
 //! Только `http`, `https` и `mailto` ([`is_safe_uri`]). Аннотация может
@@ -35,6 +41,7 @@
 
 use std::path::Path;
 
+use linkify::{LinkFinder, LinkKind};
 use lopdf::{dictionary, Document, Object, ObjectId};
 use pdfium_render::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -75,50 +82,279 @@ pub fn is_safe_uri(uri: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
 }
 
-/// Адрес, если слово на него похоже: `https://…`, `www.…` или почта.
+/// Ссылка, угаданная по тексту.
 ///
-/// Слово приходит с соседней пунктуацией — скобкой, точкой в конце
-/// предложения, кавычками-«ёлочками». Её отрезаем: точка на конце адреса
-/// почти всегда конец фразы, а не часть адреса.
-pub fn detect_address(word: &str) -> Option<String> {
-    let trimmed = word
-        .trim_start_matches(['(', '[', '<', '«', '"', '\'', '“'])
-        .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '>', '»', '"', '\'', '”']);
-    if trimmed.len() < 5 || trimmed.chars().any(char::is_whitespace) {
-        return None;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        // Одна схема без адреса — не ссылка.
-        return (trimmed.len() > lower.find("://")? + 4).then(|| trimmed.to_string());
-    }
-    if lower.starts_with("www.") && trimmed[4..].contains('.') {
-        return Some(format!("https://{trimmed}"));
-    }
-    // Почта: одна «собака», имя и домен с точкой. Проверка нарочно простая —
-    // строгий разбор RFC 5322 тут ничего не даст, а ложное срабатывание
-    // стоит одной лишней рамки.
-    let (name, domain) = trimmed.split_once('@')?;
-    let plausible = !name.is_empty()
-        && !domain.contains('@')
-        && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
-        && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
-        && domain
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-'));
-    plausible.then(|| format!("mailto:{trimmed}"))
+/// Адрес переносится на следующую строку, и тогда он лежит сразу на двух
+/// рамках: обе под ссылкой, обе открывают один адрес.
+struct Guessed {
+    /// Рамки частей адреса.
+    rects: Vec<Rect>,
+    /// Адрес целиком.
+    uri: String,
 }
 
+/// Слово в собранном тексте блока: где оно начинается, где кончается и где
+/// оно лежит на странице.
+struct Piece {
+    /// Начало слова в тексте блока.
+    start: usize,
+    /// Конец слова в тексте блока.
+    end: usize,
+    /// Рамка слова на странице.
+    rect: Rect,
+}
+
+/// Блок текста: строки, склеенные по координатам.
+struct Block {
+    /// Собранный текст блока.
+    text: String,
+    /// Слова блока и их места в тексте.
+    pieces: Vec<Piece>,
+}
+
+/// Слово без окружающей пунктуации.
+///
+/// Скобка, кавычка и точка в конце предложения — не часть адреса.
+fn trim_punctuation(word: &str) -> &str {
+    word.trim_start_matches(['(', '[', '<', '«', '"', '\'', '“'])
+        .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '>', '»', '"', '\'', '”'])
+}
+
+/// Ищет адреса и почту в тексте.
+///
+/// Схема у адреса обязательна, кроме «www.»: без схемы крейт находит и голые
+/// домены («example.com»), а таких слов в статье десятки, и каждое стало бы
+/// лишней ссылкой. Поэтому схему делаем необязательной, а домены без схемы
+/// отсекаем сами — так «www.» находит крейт, а не наш разбор.
+fn finder() -> LinkFinder {
+    let mut finder = LinkFinder::new();
+    finder.url_must_have_scheme(false);
+    finder
+}
+
+/// Адрес из найденной ссылки. `None`, если открывать нечего.
+fn uri_of(text: &str, kind: &LinkKind) -> Option<String> {
+    match kind {
+        LinkKind::Email => Some(format!("mailto:{text}")),
+        LinkKind::Url => {
+            let lower = text.to_ascii_lowercase();
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                Some(text.to_string())
+            } else if lower.starts_with("www.") {
+                Some(format!("https://{text}"))
+            } else {
+                // Голый домен без схемы — «example.com». Таких слов в тексте
+                // много, и ошибка тут стоит лишней рамки под каждым из них.
+                None
+            }
+        }
+        // Видов у ссылки может быть больше: незнакомый вид — не адрес.
+        _ => None,
+    }
+}
+
+/// Собирает страницу в блоки текста.
+///
+/// Блок — это абзац: строки, идущие одна под другой в одной колонке. Склейка
+/// нужна для адреса, разорванного переносом строки: в блоке он снова целый,
+/// и крейт находит его целиком.
+///
+/// Порядок строк в файле не обязателен: PDFium отдаёт их как попало, а в
+/// статье с двумя колонками строки колонок идут вперемешку. Поэтому строка
+/// ищет себе блок сама — по вертикали и по горизонтали, а не по месту в
+/// списке.
+fn blocks(lines: &[TextLine]) -> Vec<Block> {
+    let mut groups: Vec<Vec<&TextLine>> = Vec::new();
+    for line in lines {
+        let mut placed = false;
+        for group in groups.iter_mut() {
+            let last = group[group.len() - 1];
+            if continues_block(last, line, span_of(group)) {
+                group.push(line);
+                placed = true;
+                break;
+            }
+        }
+        if !placed {
+            groups.push(vec![line]);
+        }
+    }
+    groups
+        .iter()
+        .map(|group| build_block(group))
+        .collect()
+}
+
+/// Горизонтальный размах строк блока: по нему видно, что строка из той же
+/// колонки.
+fn span_of(group: &[&TextLine]) -> (f32, f32) {
+    let mut span = (f32::MAX, f32::MIN);
+    for line in group {
+        span.0 = span.0.min(line.rect.x0);
+        span.1 = span.1.max(line.rect.x1);
+    }
+    span
+}
+
+/// Продолжает ли строка текущий блок.
+///
+/// Строка ниже предыдущей, недалеко от неё и в той же колонке.
+fn continues_block(previous: &TextLine, line: &TextLine, span: (f32, f32)) -> bool {
+    // Ниже предыдущей: в PDF координата растёт вверх, и у строки под другой
+    // строкой низ ниже.
+    if line.rect.y0 >= previous.rect.y0 {
+        return false;
+    }
+    // Недалеко: промежуток не больше межстрочного интервала.
+    let height = (previous.rect.y1 - previous.rect.y0).max(8.0);
+    if previous.rect.y0 - line.rect.y1 > height * 1.6 + 4.0 {
+        return false;
+    }
+    // Та же колонка: строки перекрываются по горизонтали.
+    line.rect.x0 < span.1 && line.rect.x1 > span.0
+}
+
+/// Собирает блок в текст и запоминает, где в нём каждое слово.
+fn build_block(lines: &[&TextLine]) -> Block {
+    let mut text = String::new();
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 && !joins_address(lines, index, &text) {
+            // Обычный разрыв строки — между словами пробел.
+            text.push(' ');
+        }
+        for (position, word) in line.words.iter().enumerate() {
+            if position > 0 {
+                let previous = &line.words[position - 1];
+                // Слово от другого — пробел; щель без пробела — часть слова.
+                let size = previous.font_size.max(word.font_size);
+                if word.rect.x0 - previous.rect.x1 > size * 0.25 {
+                    text.push(' ');
+                }
+            }
+            let start = text.len();
+            text.push_str(&word.text);
+            pieces.push(Piece {
+                start,
+                end: text.len(),
+                rect: word.rect,
+            });
+        }
+    }
+    Block { text, pieces }
+}
+
+/// Склеиваются ли строки в один адрес.
+///
+/// Адрес, разорванный переносом строки, кончается дефисом: «…/1382-4376-2026-»
+/// и «36-2-7-24» — это один адрес. Склейка разрешена, когда строка кончается
+/// знаком, после которого адрес кончиться не может, а следующая строка
+/// начинается с куска адреса.
+fn joins_address(lines: &[&TextLine], index: usize, text: &str) -> bool {
+    let previous = &lines[index - 1];
+    let next = &lines[index];
+    // Знак, после которого адрес кончиться не может.
+    let last = previous.words.last().and_then(|word| word.text.chars().last());
+    if !matches!(
+        last,
+        Some('-' | '/' | '_' | '=' | '&' | '?' | '%' | '+' | '#')
+    ) {
+        return false;
+    }
+    // Текст кончается внутри адреса: иначе это обычный дефис в конце фразы.
+    if !ends_inside_address(text) {
+        return false;
+    }
+    // Следующая строка начинается с куска адреса.
+    next.words
+        .first()
+        .map(|word| looks_like_address_part(trim_punctuation(&word.text)))
+        .unwrap_or(false)
+}
+
+/// Кончается ли текст внутри адреса.
+///
+/// Адрес, напечатанный до конца строки, ещё не закончен: следующая строка
+/// может его продолжить. Проверяем так: последняя найденная ссылка кончается
+/// ровно там, где кончается текст.
+fn ends_inside_address(text: &str) -> bool {
+    let mut last: Option<(usize, bool)> = None;
+    for link in finder().links(text) {
+        last = Some((link.end(), matches!(link.kind(), LinkKind::Url)));
+    }
+    match last {
+        Some((end, true)) => text[end..].trim().is_empty(),
+        _ => false,
+    }
+}
+
+/// Похоже ли слово на кусок адреса.
+///
+/// Только наборы ASCII: кириллица в адресе — это уже другой текст, а не
+/// продолжение. И в слове должен быть хоть один знак, какой бывает в адресе:
+/// цифра или разделитель. Иначе подойдёт любое слово, а приклеенное слово
+/// портит адрес намертво.
+fn looks_like_address_part(word: &str) -> bool {
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else { return false; };
+    if !(first.is_ascii_alphanumeric() || first == '-' || first == '.') {
+        return false;
+    }
+    // Схема — это уже новый адрес, а не продолжение прежнего.
+    let lower = word.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.") {
+        return false;
+    }
+    let marked = word
+        .chars()
+        .any(|c| c.is_ascii_digit() || "-._~/%=&?#+:@".contains(c));
+    marked
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-._~:/?#@!$&'()*+,;=%".contains(c))
+}
+
+/// Угаданные по тексту ссылки: адреса, набранные словами.
+///
+/// Адрес, уже накрытый записанной ссылкой, второй раз не нужен: у записанной
+/// может быть свой адрес, отличный от напечатанного.
+fn guessed_links(lines: &[TextLine], stored: &[(Rect, LinkTarget)]) -> Vec<Guessed> {
+    let mut guessed = Vec::new();
+    for block in blocks(lines) {
+        for link in finder().links(&block.text) {
+            let Some(uri) = uri_of(link.as_str(), link.kind()) else {
+                continue;
+            };
+            let start = link.start();
+            let end = link.end();
+            // Ссылка может лежать на нескольких словах — и на нескольких
+            // строках, если адрес разорван переносом.
+            let rects: Vec<Rect> = block
+                .pieces
+                .iter()
+                .filter(|piece| piece.start < end && start < piece.end)
+                .map(|piece| piece.rect)
+                .collect();
+            if rects.is_empty() {
+                continue;
+            }
+            if rects
+                .iter()
+                .any(|rect| stored.iter().any(|(own, _)| overlaps(own, rect)))
+            {
+                continue;
+            }
+            guessed.push(Guessed { rects, uri });
+        }
+    }
+    guessed
+}
 /// Ссылки в собственных координатах страницы — записанные и угаданные.
 ///
 /// Общая для просмотрщика и для [`autolink`]: одно правило «что считать
 /// адресом» на оба места, иначе кнопка «сделать ссылками» делала бы ссылками
 /// не то, что просмотрщик уже показывал ссылками.
-fn collect(page: &PdfPage, lines: &[TextLine]) -> (Vec<(Rect, LinkTarget)>, Vec<(Rect, LinkTarget)>) {
+fn collect(page: &PdfPage, lines: &[TextLine]) -> (Vec<(Rect, LinkTarget)>, Vec<Guessed>) {
     let mut stored = Vec::new();
     for link in page.links().iter() {
         let Ok(bounds) = link.rect() else { continue };
@@ -133,18 +369,7 @@ fn collect(page: &PdfPage, lines: &[TextLine]) -> (Vec<(Rect, LinkTarget)>, Vec<
         }
     }
 
-    let mut guessed = Vec::new();
-    for line in lines {
-        for word in &line.words {
-            let Some(uri) = detect_address(&word.text) else { continue };
-            // Адрес, уже накрытый записанной ссылкой, второй раз не нужен:
-            // у записанной может быть свой адрес, отличный от напечатанного.
-            if stored.iter().any(|(rect, _)| overlaps(rect, &word.rect)) {
-                continue;
-            }
-            guessed.push((word.rect, LinkTarget::Uri { uri }));
-        }
-    }
+    let guessed = guessed_links(lines, &stored);
     (stored, guessed)
 }
 
@@ -197,7 +422,14 @@ pub fn page_links(
     stored
         .into_iter()
         .map(|(rect, target)| place(rect, target, true))
-        .chain(guessed.into_iter().map(|(rect, target)| place(rect, target, false)))
+        .chain(guessed.into_iter().flat_map(|link| {
+            // Адрес, перенесённый на другую строку, лежит на двух рамках —
+            // обе под ссылкой, обе открывают один адрес.
+            let target = LinkTarget::Uri { uri: link.uri.clone() };
+            link.rects
+                .into_iter()
+                .map(move |rect| place(rect, target.clone(), false))
+        }))
         .filter(|link| link.width > 0.5 && link.height > 0.5)
         .collect()
 }
@@ -210,7 +442,15 @@ pub fn page_links(
 /// слоя.
 pub fn page_link_targets(page: &PdfPage, lines: &[TextLine]) -> Vec<(Rect, LinkTarget)> {
     let (stored, guessed) = collect(page, lines);
-    stored.into_iter().chain(guessed).collect()
+    stored
+        .into_iter()
+        .chain(guessed.into_iter().flat_map(|link| {
+            // Адрес, перенесённый на другую строку, лежит на двух рамках —
+            // обе под ссылкой, обе открывают один адрес.
+            let target = LinkTarget::Uri { uri: link.uri.clone() };
+            link.rects.into_iter().map(move |rect| (rect, target.clone()))
+        }))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -579,7 +819,16 @@ pub fn autolink(source: &SourceRef, output: &Path) -> AppResult<AutolinkReport> 
             let lines = info::page_text_lines(&page)?;
             let (_, guessed) = collect(&page, &lines);
             if !guessed.is_empty() {
-                found.push((number, guessed));
+                // Адрес, перенесённый на другую строку, пишется двумя
+                // аннотациями: на каждую строку — по одной, адрес у них общий.
+                let links: Vec<(Rect, LinkTarget)> = guessed
+                    .into_iter()
+                    .flat_map(|link| {
+                        let target = LinkTarget::Uri { uri: link.uri.clone() };
+                        link.rects.into_iter().map(move |rect| (rect, target.clone()))
+                    })
+                    .collect();
+                found.push((number, links));
             }
         }
         found
@@ -639,25 +888,133 @@ pub fn autolink(source: &SourceRef, output: &Path) -> AppResult<AutolinkReport> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ops::info::Word;
 
+    /// Строка из одного слова — для проверки переноса адреса.
+    fn test_line(text: &str, top: f32) -> TextLine {
+        let width = text.chars().count() as f32 * 5.0;
+        let rect = Rect::new(50.0, top - 12.0, 50.0 + width, top);
+        TextLine {
+            rect,
+            words: vec![Word {
+                text: text.to_string(),
+                rect,
+                ink_rect: None,
+                font_size: 11.0,
+                style: 0,
+                first_index: 0,
+                last_index: text.chars().count(),
+            }],
+        }
+    }
+
+    /// Адрес, перенесённый на следующую строку, — один адрес.
     #[test]
-    fn an_address_is_found_with_its_punctuation_cut_off() {
+    fn адрес_с_переносом_собирается_целиком() {
+        let lines = vec![
+            test_line("https://doi.org/10.22416/1382-4376-2026-", 700.0),
+            test_line("36-2-7-24", 680.0),
+        ];
+        let guessed = guessed_links(&lines, &[]);
+        assert_eq!(guessed.len(), 1, "адрес должен быть один");
         assert_eq!(
-            detect_address("(https://example.com/путь)."),
-            Some("https://example.com/путь".into())
+            guessed[0].uri,
+            "https://doi.org/10.22416/1382-4376-2026-36-2-7-24",
+            "перенос не должен рвать адрес"
         );
-        assert_eq!(detect_address("www.example.ru,"), Some("https://www.example.ru".into()));
+        assert_eq!(guessed[0].rects.len(), 2, "адрес лежит на двух строках");
+    }
+
+    /// Адрес без переноса остаётся как был: следующая строка — не его часть.
+    #[test]
+    fn адрес_без_переноса_не_растёт() {
+        let lines = vec![
+            test_line("https://doi.org/10.22416/1382-4376-2026", 700.0),
+            test_line("следующая строка", 680.0),
+        ];
+        let guessed = guessed_links(&lines, &[]);
+        assert_eq!(guessed.len(), 1);
+        assert_eq!(guessed[0].uri, "https://doi.org/10.22416/1382-4376-2026");
+        assert_eq!(guessed[0].rects.len(), 1, "адрес на одной строке");
+    }
+
+    /// Чужое слово к адресу не приклеивается.
+    #[test]
+    fn к_адресу_не_приклеивается_чужое_слово() {
+        let lines = vec![
+            test_line("https://example.com/path-", 700.0),
+            test_line("продолжение", 680.0),
+        ];
+        let guessed = guessed_links(&lines, &[]);
+        assert_eq!(guessed.len(), 1);
+        assert_eq!(guessed[0].uri, "https://example.com/path-");
+        assert_eq!(guessed[0].rects.len(), 1, "кириллица адрес не продолжает");
+    }
+
+    /// Строка в другой колонке — не продолжение адреса.
+    #[test]
+    fn адрес_не_продолжается_в_другой_колонке() {
+        let mut lines = vec![
+            test_line("https://example.com/path-", 700.0),
+            test_line("36-2-7-24", 680.0),
+        ];
+        // Вторая колонка: строка выше, а не под первой.
+        lines[1].rect = Rect::new(320.0, 700.0, 500.0, 712.0);
+        let guessed = guessed_links(&lines, &[]);
         assert_eq!(
-            detect_address("«support@marin.pdf»"),
-            Some("mailto:support@marin.pdf".into())
+            guessed[0].rects.len(),
+            1,
+            "в другой колонке адрес не продолжается"
         );
     }
 
+    /// Адрес с окружающей пунктуацией: границы ссылки ставит крейт.
     #[test]
-    fn ordinary_words_are_not_addresses() {
-        for word in ["слово", "т.е.", "www.", "https://", "a@b", "@username", "e-mail:", "3.14"] {
-            assert_eq!(detect_address(word), None, "{word}");
-        }
+    fn адрес_обрезается_по_границам_ссылки() {
+        let lines = vec![test_line("(https://example.com/путь).", 700.0)];
+        let guessed = guessed_links(&lines, &[]);
+        assert_eq!(guessed.len(), 1, "скобки и точка — не часть адреса");
+        assert_eq!(guessed[0].uri, "https://example.com/путь");
+    }
+
+    /// Почта и «www.» — ссылки, а обычный текст — нет.
+    #[test]
+    fn обычный_текст_ссылками_не_становится() {
+        let lines = vec![
+            test_line("Например, т.е. и т.д. — см. рис. 1.", 700.0),
+            test_line("support@marin.pdf — www.example.ru", 680.0),
+        ];
+        let guessed = guessed_links(&lines, &[]);
+        let mut uris: Vec<String> = guessed.iter().map(|link| link.uri.clone()).collect();
+        uris.sort();
+        assert_eq!(
+            uris,
+            vec![
+                "https://www.example.ru".to_string(),
+                "mailto:support@marin.pdf".to_string(),
+            ],
+            "лишних ссылок быть не должно"
+        );
+    }
+
+    /// Вторая колонка — не продолжение адреса.
+    #[test]
+    fn адрес_не_продолжается_во_второй_колонке() {
+        let mut lines = vec![
+            test_line("https://example.com/path-", 700.0),
+            test_line("36-2-7-24", 680.0),
+        ];
+        // Слова второй колонки — справа от первой.
+        let width = 100.0;
+        lines[1].words[0].rect = Rect::new(320.0, 668.0, 320.0 + width, 680.0);
+        lines[1].rect = Rect::new(320.0, 668.0, 320.0 + width, 680.0);
+        let guessed = guessed_links(&lines, &[]);
+        assert_eq!(
+            guessed[0].rects.len(),
+            1,
+            "в другой колонке адрес не продолжается"
+        );
+        assert_eq!(guessed[0].uri, "https://example.com/path-");
     }
 
     #[test]

@@ -117,42 +117,42 @@ fn dict_entry<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Option
     }
 }
 
-fn is_image(stream: &Stream) -> bool {
+pub(crate) fn is_image(stream: &Stream) -> bool {
     stream.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Image".as_slice())
 }
 
 /// Как картинки документа нарисованы на страницах.
 #[derive(Default)]
-struct ImageUsage {
+pub(crate) struct ImageUsage {
     /// Самый крупный размер каждой картинки по всем измеренным отрисовкам.
     /// Одна картинка бывает на многих страницах в разном масштабе —
     /// ориентируемся на самую крупную, чтобы нигде не получить мыло.
-    drawn: HashMap<ObjectId, DrawnSize>,
+    pub(crate) drawn: HashMap<ObjectId, DrawnSize>,
     /// Картинки, у которых есть неизмеренная отрисовка. Их не трогаем.
-    unmeasured: HashSet<ObjectId>,
+    pub(crate) unmeasured: HashSet<ObjectId>,
     /// Картинки, занявшие весь лист страницы без текста: такие страницы —
     /// сканы, и к ним применимы нормализация бумаги и выравнивание перекоса.
-    scans: HashSet<ObjectId>,
+    pub(crate) scans: HashSet<ObjectId>,
     /// Картинки, которые хотя бы где-то нарисованы не во весь лист. Такие
     /// сканами не считаются: на одной странице скан, на другой — картинка
     /// в рамке, и выправлять надо только первую.
-    partial: HashSet<ObjectId>,
+    pub(crate) partial: HashSet<ObjectId>,
     /// Картинки во весь лист, но поверх них лежит текстовый слой.
     ///
     /// Повернуть такую картинку нельзя: буквы останутся на месте, а картинка
     /// уедет. Фон выравнивать можно — он никуда не двигается.
-    with_text: HashSet<ObjectId>,
+    pub(crate) with_text: HashSet<ObjectId>,
 }
 
 impl ImageUsage {
     /// Картинка занимает весь лист страницы: перед нами скан, которому можно
     /// и бумагу выправить, и перекос.
-    fn is_scan(&self, id: ObjectId) -> bool {
+    pub(crate) fn is_scan(&self, id: ObjectId) -> bool {
         self.scans.contains(&id) && !self.partial.contains(&id)
     }
 
     /// Скан, который можно поворачивать: без текстового слоя поверх.
-    fn can_deskew(&self, id: ObjectId) -> bool {
+    pub(crate) fn can_deskew(&self, id: ObjectId) -> bool {
         self.is_scan(id) && !self.with_text.contains(&id)
     }
 
@@ -413,7 +413,10 @@ impl<'a> Walker<'a> {
 
 /// Собирает по всему документу размеры отрисовки картинок и картинки с
 /// неизмеренными отрисовками.
-fn measure_images(doc: &Document, watch: &crate::ops::cancel::Watch) -> AppResult<ImageUsage> {
+pub(crate) fn measure_images(
+    doc: &Document,
+    watch: &crate::ops::cancel::Watch,
+) -> AppResult<ImageUsage> {
     let mut walker = Walker {
         doc,
         usage: ImageUsage::default(),
@@ -451,7 +454,7 @@ fn measure_images(doc: &Document, watch: &crate::ops::cancel::Watch) -> AppResul
 
 /// Картинки, которые служат маской другой картинке: `/SMask` и `/Mask`,
 /// когда она поток, а не массив цветов.
-fn mask_ids(doc: &Document) -> HashSet<ObjectId> {
+pub(crate) fn mask_ids(doc: &Document) -> HashSet<ObjectId> {
     let mut masks = HashSet::new();
     for object in doc.objects.values() {
         let Ok(stream) = object.as_stream() else { continue };
@@ -484,14 +487,14 @@ fn stream_filters(stream: &Stream) -> Vec<String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Gray,
     Rgb,
     Cmyk,
 }
 
 impl Kind {
-    fn components(self) -> usize {
+    pub(crate) fn components(self) -> usize {
         match self {
             Kind::Gray => 1,
             Kind::Rgb => 3,
@@ -506,7 +509,7 @@ impl Kind {
 /// каналов у него лежит в `/N` профиля. Профиль с отсчётами вне `[0 1]` (так
 /// бывает у профилей на основе Lab) не разбирается: пересчитывать `/Range`
 /// здесь некому.
-fn image_space(doc: &Document, stream: &Stream) -> Option<(Kind, Object)> {
+pub(crate) fn image_space(doc: &Document, stream: &Stream) -> Option<(Kind, Object)> {
     let object = stream.dict.get(b"ColorSpace").ok()?;
     let kind = match resolve(doc, object) {
         Object::Name(name) => match name.as_slice() {
@@ -982,7 +985,7 @@ pub enum CompressLevel {
 }
 
 impl CompressLevel {
-    fn image_params(self) -> Option<(u32, u8)> {
+    pub(crate) fn image_params(self) -> Option<(u32, u8)> {
         match self {
             CompressLevel::Lossless => None,
             CompressLevel::Balanced => Some((200, 82)),
@@ -1863,18 +1866,18 @@ mod target_size_tests {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ShrinkSettings {
-    target_dpi: u32,
-    quality: u8,
-    grayscale: bool,
+pub(crate) struct ShrinkSettings {
+    pub(crate) target_dpi: u32,
+    pub(crate) quality: u8,
+    pub(crate) grayscale: bool,
     /// Монохромные страницы упаковывать в JBIG2.
-    jbig2: bool,
+    pub(crate) jbig2: bool,
     /// Прогрессивная развёртка JPEG. Компактнее на 5–6 %, но читается тяжелее.
-    progressive: bool,
+    pub(crate) progressive: bool,
     /// Выровнять бумагу к белому на страницах-сканах.
-    normalize_background: bool,
+    pub(crate) normalize_background: bool,
     /// Выправить перекос страницы-скана.
-    deskew: bool,
+    pub(crate) deskew: bool,
 }
 
 /// Насыщенность, за которой цвет считается видимым: 32 — это уже цвет, а не
@@ -2530,7 +2533,7 @@ fn repack_jpegs(doc: &mut Document, skip: &HashSet<ObjectId>) -> usize {
 }
 
 /// Поток с картинкой в JPEG (`/Filter /DCTDecode`).
-fn is_jpeg_stream(stream: &Stream) -> bool {
+pub(crate) fn is_jpeg_stream(stream: &Stream) -> bool {
     let Ok(filters) = stream.filters() else {
         return false;
     };
@@ -2568,7 +2571,7 @@ fn encode_jpeg(pixels: &DynamicImage, quality: u8, progressive: bool) -> AppResu
 
 /// Что сделано с картинкой.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Shrunk {
+pub(crate) enum Shrunk {
     /// Пережали в JPEG.
     Jpeg,
     /// Упаковали в JBIG2, один бит на пиксель.
@@ -2576,7 +2579,7 @@ enum Shrunk {
 }
 
 /// Готовая пережатая картинка: что записать в документ.
-struct Prepared {
+pub(crate) struct Prepared {
     /// Заменили картинку на JPEG или на JBIG2.
     kind: Shrunk,
     /// Байты новой картинки.
@@ -2597,7 +2600,7 @@ struct Prepared {
 }
 
 /// Что вышло из подготовки картинки.
-enum Outcome {
+pub(crate) enum Outcome {
     /// Картинку надо пережать.
     Ready(Prepared),
     /// Картинку не трогаем: пережатие не дало выигрыша либо картинку не
@@ -2769,7 +2772,7 @@ fn shrink_prepare(
 ///   картинку, и отказывать ему нельзя;
 /// * оценка качества удалась: чужая таблица квантования означает, что
 ///   кодировщик был не наш, и гадать по ней нельзя.
-fn skip_double_compression(
+pub(crate) fn skip_double_compression(
     stream: &Stream,
     size: DrawnSize,
     settings: ShrinkSettings,

@@ -117,6 +117,10 @@ fn engine_options() -> Vec<EngineOption> {
         .map(|language| crate::nmt::normalize_language(&language.tag))
         .collect();
     let ppocr = crate::ppocr::languages();
+    // Мастер-выключатель ИИ: PP-OCR — нейросеть, и при выключенном ИИ она
+    // недоступна вовсе, а не «не скачана». Разница видна человеку, и
+    // поэтому написана прямо.
+    let ai_on = crate::ai::enabled();
     vec![
         EngineOption {
             id: ENGINE_WINDOWS,
@@ -131,11 +135,15 @@ fn engine_options() -> Vec<EngineOption> {
         EngineOption {
             id: ENGINE_PPOCR,
             name: "PP-OCRv5",
-            available: !ppocr.is_empty(),
-            hint: ppocr.is_empty().then(|| {
-                "Скачайте детектор строк и распознаватель языка на экране «Модели и службы ИИ»"
-                    .to_string()
-            }),
+            available: ai_on && !ppocr.is_empty(),
+            hint: if !ai_on {
+                Some("ИИ выключен в настройках («Перевод и ИИ»)".to_string())
+            } else {
+                ppocr.is_empty().then(|| {
+                    "Скачайте детектор строк и распознаватель языка на экране «Модели и службы ИИ»"
+                        .to_string()
+                })
+            },
             languages: ppocr,
             reports_confidence: true,
         },
@@ -152,6 +160,15 @@ const ENGINE_PPOCR: &str = "ppocr";
 /// есть. Системный первым, потому что он проверен на живых сканах и ничего не
 /// весит; PP-OCR, скачанный человеком, выручает там, где у Windows языка нет.
 fn resolve_engine(options: &OcrOptions) -> AppResult<&'static str> {
+    resolve_engine_with(options, crate::ai::enabled())
+}
+
+/// Движок, который будет работать, — при заданном состоянии мастер-выключателя.
+///
+/// Отдельная функция — чтобы правило «ИИ выключен» можно было проверить, не
+/// трогая настройку: тесты идут параллельно, и запрет, оставленный на
+/// чужой тест, сломал бы и его.
+fn resolve_engine_with(options: &OcrOptions, ai_on: bool) -> AppResult<&'static str> {
     let wanted = options.engine.trim();
     let language = options.language.trim();
     let explicit = !language.is_empty() && !language.eq_ignore_ascii_case("auto");
@@ -160,13 +177,29 @@ fn resolve_engine(options: &OcrOptions) -> AppResult<&'static str> {
             || winocr::available_languages()
                 .iter()
                 .any(|l| crate::nmt::normalize_language(&l.tag) == crate::nmt::normalize_language(language)));
-    let ppocr_ready = crate::ppocr::is_ready(Some(language));
+    // Мастер-выключатель ИИ: PP-OCR — нейросеть, и при выключенном ИИ она
+    // не запускается вовсе. Остаётся системный движок Windows, а он ничего
+    // не весит и ничего не качает.
+    let ppocr_ready = ai_on && crate::ppocr::is_ready(Some(language));
 
     match wanted {
         ENGINE_WINDOWS => require_windows().map(|_| ENGINE_WINDOWS),
-        ENGINE_PPOCR => crate::ppocr::models_for(Some(language)).map(|_| ENGINE_PPOCR),
+        ENGINE_PPOCR => {
+            if !ai_on {
+                return Err(crate::ai::disabled());
+            }
+            crate::ppocr::models_for(Some(language)).map(|_| ENGINE_PPOCR)
+        }
         _ if windows_ready => Ok(ENGINE_WINDOWS),
         _ if ppocr_ready => Ok(ENGINE_PPOCR),
+        // Не готов ни один. При выключенном ИИ объясняем оба конца сразу:
+        // чего не хватает в системе и почему второй движок не выручит.
+        _ if !ai_on => Err(AppError::ToolMissing(
+            "ИИ выключен в настройках, а в Windows нет распознавания текста. \
+             Включите ИИ («Перевод и ИИ») или добавьте язык с распознавателем \
+             в «Параметры → Время и язык»."
+                .into(),
+        )),
         // Не готов ни один — объясняем про системный: он не требует загрузок,
         // и путь к нему короче.
         _ => require_windows().map(|_| ENGINE_WINDOWS),
@@ -1105,5 +1138,44 @@ mod tests {
         };
         let error = resolve_engine(&options).unwrap_err().to_string();
         assert!(error.contains("PP-OCR"), "{error}");
+    }
+
+    /// При выключенном ИИ PP-OCR не выбирается никогда.
+    ///
+    /// Системный движок Windows при этом остаётся в силе: запрет касается
+    /// нейросетей, а не распознавания как такового.
+    #[test]
+    fn with_ai_off_ppocr_is_never_chosen() {
+        let options = OcrOptions {
+            engine: ENGINE_AUTO.into(),
+            language: "ru".into(),
+            ..OcrOptions::default()
+        };
+        match resolve_engine_with(&options, false) {
+            Ok(engine) => assert_ne!(
+                engine, ENGINE_PPOCR,
+                "при выключенном ИИ PP-OCR запускаться не должен"
+            ),
+            // Системного движка на этой машине может не быть — тогда отказ
+            // правильный, и проверять тут нечего.
+            Err(error) => {
+                let message = error.to_string();
+                assert!(message.contains("ИИ выключен"), "{message}");
+            }
+        }
+    }
+
+    /// Явный выбор PP-OCR при выключенном ИИ — отказ с объяснением.
+    #[test]
+    fn with_ai_off_ppocr_cannot_be_asked_for() {
+        let options = OcrOptions {
+            engine: ENGINE_PPOCR.into(),
+            language: "ru".into(),
+            ..OcrOptions::default()
+        };
+        let error = resolve_engine_with(&options, false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("ИИ выключен"), "{error}");
     }
 }

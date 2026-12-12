@@ -114,6 +114,13 @@ pub enum Contract {
     /// объявляет сама, а пороги и нормировка живут в коде, который её
     /// запускает, — [`crate::ops::layout_ai`].
     DocLayout,
+    /// Сетка выпрямления: для каждой точки плоской страницы — координаты
+    /// исходника.
+    ///
+    /// Модель отдаёт не картинку, а **сетку координат**: где в исходнике брать
+    /// пиксель для каждой точки выпрямленной страницы. По сетке страница
+    /// переносится, и изогнутый лист становится плоским.
+    Dewarp(DewarpContract),
 }
 
 impl Contract {
@@ -125,6 +132,7 @@ impl Contract {
             Contract::Marian | Contract::M2m100 | Contract::Nllb(_) => Capability::Translate,
             Contract::Firefox => Capability::Translate,
             Contract::DocLayout => Capability::Layout,
+            Contract::Dewarp(_) => Capability::Dewarp,
         }
     }
 
@@ -134,7 +142,8 @@ impl Contract {
             Contract::CornerRegression(_)
             | Contract::DocumentMask(_)
             | Contract::PpocrDet(_)
-            | Contract::DocLayout => &[Role::Model],
+            | Contract::DocLayout
+            | Contract::Dewarp(_) => &[Role::Model],
             Contract::PpocrRec(_) => &[Role::Model, Role::Dict],
             Contract::Marian | Contract::M2m100 | Contract::Nllb(_) => {
                 &[Role::Config, Role::Tokenizer, Role::Encoder, Role::Decoder]
@@ -157,6 +166,7 @@ impl Contract {
             Contract::Nllb(_) => "nllb",
             Contract::Firefox => "firefox-translations",
             Contract::DocLayout => "doc-layout",
+            Contract::Dewarp(_) => "dewarp",
         }
     }
 
@@ -182,7 +192,7 @@ pub struct NllbContract {
 }
 
 // Вручную: производный `Default` не смотрел бы в `#[serde(default = "…")]`,
-// а правило проекта требует писать его теми же функциями.
+// а правило проекта требует писать его теми же функциями (см. CLAUDE.md).
 impl Default for NllbContract {
     fn default() -> Self {
         NllbContract {
@@ -228,7 +238,7 @@ fn coords() -> String {
 }
 
 // `#[derive(Default)]` здесь нельзя: он заполнит поля нулями и `false`, не
-// заглянув в `#[serde(default = "…")]`. Правило проекта — писать значение вручную.
+// заглянув в `#[serde(default = "…")]`. Правило проекта — см. CLAUDE.md.
 impl Default for CornerContract {
     fn default() -> Self {
         CornerContract {
@@ -361,6 +371,74 @@ impl Default for RecContract {
         RecContract {
             height: rec_height(),
             max_width: rec_max_width(),
+        }
+    }
+}
+
+/// Порядок каналов на входе модели.
+///
+/// Разные модели ждут разное: обычно картинку в RGB, но модели из Paddle
+/// выгружают в BGR, и перестановка каналов даёт не «чуть хуже», а совсем
+/// другой результат.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChannelOrder {
+    /// R, G, B — как в обычных картинках.
+    Rgb,
+    /// B, G, R — так выгружают модели из Paddle.
+    Bgr,
+}
+
+/// Диапазон значений на входе модели.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ValueRange {
+    /// От нуля до единицы.
+    ZeroOne,
+    /// От минус единицы до единицы.
+    MinusOneOne,
+}
+
+/// Сетка выпрямления.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DewarpContract {
+    /// Высота входа: столько пикселей модель ждёт по вертикали.
+    #[serde(default = "dewarp_height")]
+    pub height: u32,
+    /// Ширина входа.
+    #[serde(default = "dewarp_width")]
+    pub width: u32,
+    /// Порядок каналов на входе.
+    #[serde(default = "bgr")]
+    pub order: ChannelOrder,
+    /// Диапазон значений на входе.
+    #[serde(default = "zero_one")]
+    pub value_range: ValueRange,
+}
+
+fn dewarp_height() -> u32 {
+    712
+}
+fn dewarp_width() -> u32 {
+    488
+}
+fn bgr() -> ChannelOrder {
+    ChannelOrder::Bgr
+}
+fn zero_one() -> ValueRange {
+    ValueRange::ZeroOne
+}
+
+// Вручную: производный `Default` не смотрел бы в `#[serde(default = "…")]`,
+// а правило проекта требует писать его теми же функциями (см. CLAUDE.md).
+impl Default for DewarpContract {
+    fn default() -> Self {
+        DewarpContract {
+            height: dewarp_height(),
+            width: dewarp_width(),
+            order: bgr(),
+            value_range: zero_one(),
         }
     }
 }

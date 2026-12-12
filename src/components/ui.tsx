@@ -388,10 +388,7 @@ export function useExit(ms = 180) {
       setClosing(true);
       timer.current = window.setTimeout(() => {
         busy.current = false;
-        // `closing` не возвращаем: окно уходит и больше не загорается.
-        // Раньше здесь стояло `setClosing(false)`, и окно, которое снимает
-        // родитель не сразу, на 180 мс вспыхивало снова — как будто оно
-        // закрылось и тут же открылось.
+        setClosing(false);
         action();
       }, ms);
     },
@@ -869,6 +866,7 @@ export function TextInput({
   type = 'text',
   className,
   monospace,
+  onKeyDown,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -877,6 +875,8 @@ export function TextInput({
   type?: 'text' | 'password';
   className?: string;
   monospace?: boolean;
+  /** Обработчик клавиш: отмена набора живёт здесь. */
+  onKeyDown?: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
 }) {
   const hintId = useContext(FieldHintContext);
   return (
@@ -887,6 +887,7 @@ export function TextInput({
       placeholder={placeholder}
       aria-describedby={hintId}
       onChange={(event: ChangeEvent<HTMLInputElement>) => onChange(event.target.value)}
+      onKeyDown={onKeyDown}
       className={clsx(INPUT_CLASS, monospace && 'font-mono', className)}
     />
   );
@@ -992,6 +993,60 @@ export function NumberInput({
         </span>
       )}
     </div>
+  );
+}
+
+/**
+ * Ползунок: нативный `input[type=range]`.
+ *
+ * Нативный элемент — чтобы остались клавиатура, перетаскивание и чтение с
+ * экрана. `aria-valuetext` говорит настоящее значение («2 МБ»), а не номер
+ * деления: у ползунка с логарифмической шкалой деления ничего не означают.
+ */
+export function Slider({
+  value,
+  onChange,
+  min = 0,
+  max = 100,
+  step = 1,
+  valueText,
+  label,
+  disabled,
+  className,
+}: {
+  value: number;
+  onChange: (value: number) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  /** Что показывать вместо числа: «2 МБ». */
+  valueText?: string;
+  /** Доступное имя ползунка. */
+  label?: string;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const progress = max > min ? ((value - min) / (max - min)) * 100 : 0;
+  return (
+    <input
+      type="range"
+      aria-label={label}
+      aria-valuetext={valueText}
+      value={value}
+      min={min}
+      max={max}
+      step={step}
+      disabled={disabled}
+      onChange={(event) => onChange(Number(event.target.value))}
+      // Доля заполнения — по положению, а не по значению: у логарифмической
+      // шкалы значение и положение не совпадают.
+      style={
+        {
+          '--slider-progress': `${Math.min(100, Math.max(0, progress))}%`,
+        } as CSSProperties
+      }
+      className={clsx('mp-slider', className)}
+    />
   );
 }
 

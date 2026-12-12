@@ -292,6 +292,30 @@
         }
       ],
       "languages": ["ru", "en"]
+    },
+    {
+      "id": "dewarp/uvdoc-grid",
+      "title": "UVDoc — выпрямление изогнутого листа",
+      "note": "Выпрямляет лист, согнутый пополам или перегнутый: модель отдаёт сетку координат, а перенос делает ядро. Работает на процессоре, без интернета.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "dewarp",
+        "height": 712,
+        "width": 488,
+        "order": "bgr",
+        "valueRange": "zero-one"
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "kittypdf/UVDoc-ONNX/resolve/42582ad9999324065899ab53787012784a5d4f26",
+      "dir": "dewarp",
+      "files": [
+        {
+          "path": "uvdoc-grid-v1.onnx",
+          "role": "model",
+          "bytes": 31682817,
+          "sha256": "a3b1cbf9ca5216c39cd53cb63af8fbe91414e74d0f0adb1a6f1ba38f56979ae6"
+        }
+      ]
     }
   ]
 }

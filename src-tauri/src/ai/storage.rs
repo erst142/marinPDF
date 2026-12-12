@@ -26,6 +26,7 @@ use std::sync::{Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
+use super::{AiSettings, AiUsage, ExecutionProvider};
 use crate::ai::catalog::{self, Capability};
 use crate::ai::download;
 use crate::error::{AppError, AppResult};
@@ -84,6 +85,67 @@ struct Settings {
     /// Папка моделей. Пусто — умолчание рядом с настройками.
     #[serde(default)]
     models_dir: Option<String>,
+    /// Как приложение пользуется нейросетями: мастер-выключатель.
+    #[serde(default)]
+    usage: AiUsage,
+    /// Чем считать модели ONNX.
+    #[serde(default)]
+    execution_provider: ExecutionProvider,
+}
+
+// ---------------------------------------------------------------------------
+// Настройки ИИ
+// ---------------------------------------------------------------------------
+
+/// Настройки ИИ в памяти.
+///
+/// Файл — источник правды, а в памяти — его копия: переключатель меняют
+/// редко, а читать его приходится на каждом абзаце перевода, и поход в
+/// файл на каждом абзаце означал бы сотни лишних обращений к диску на книгу.
+/// Копия обновляется при записи, поэтому разойтись с файлом она не может.
+fn ai_cache() -> &'static RwLock<Option<AiSettings>> {
+    static CACHE: OnceLock<RwLock<Option<AiSettings>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(None))
+}
+
+/// Настройки ИИ: из файла, а дальше — из памяти.
+pub fn ai_settings() -> AiSettings {
+    if let Some(settings) = ai_cache().read().ok().and_then(|guard| guard.clone()) {
+        return settings;
+    }
+    let settings = ai_settings_in(&config_dir());
+    if let Ok(mut guard) = ai_cache().write() {
+        *guard = Some(settings);
+    }
+    settings
+}
+
+/// Настройки ИИ из указанного каталога.
+fn ai_settings_in(config: &Path) -> AiSettings {
+    let file = read_settings(config);
+    AiSettings {
+        usage: file.usage,
+        execution_provider: file.execution_provider,
+    }
+}
+
+/// Записывает настройки ИИ и отдаёт то, что записалось.
+pub fn set_ai_settings(settings: AiSettings) -> AppResult<AiSettings> {
+    let config = config_dir();
+    set_ai_settings_in(&config, settings)?;
+    if let Ok(mut guard) = ai_cache().write() {
+        *guard = Some(settings);
+    }
+    Ok(settings)
+}
+
+/// Записывает настройки ИИ в указанный каталог.
+fn set_ai_settings_in(config: &Path, settings: AiSettings) -> AppResult<AiSettings> {
+    let mut file = read_settings(config);
+    file.usage = settings.usage;
+    file.execution_provider = settings.execution_provider;
+    write_settings(config, &file)?;
+    Ok(settings)
 }
 
 fn settings_file(config: &Path) -> PathBuf {
@@ -404,6 +466,7 @@ mod tests {
             &config,
             &Settings {
                 models_dir: Some(current.to_string_lossy().to_string()),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -427,6 +490,39 @@ mod tests {
         std::fs::write(&old, b"{\"stale\":true}").unwrap();
         migrate_registry_in(&config);
         assert_eq!(std::fs::read(config.join("registry.json")).unwrap(), b"{\"old\":true}");
+        std::fs::remove_dir_all(&config).ok();
+    }
+
+    #[test]
+    fn the_ai_settings_survive_a_round_trip() {
+        // Файл — источник правды, а память — его копия: тест проверяет
+        // именно файл, иначе он ничего не говорил бы о том, что переживёт
+        // перезапуск.
+        let config = scratch("ai-settings");
+        let saved = set_ai_settings_in(
+            &config,
+            AiSettings {
+                usage: AiUsage::Never,
+                execution_provider: ExecutionProvider::Cpu,
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.usage, AiUsage::Never);
+        assert_eq!(saved.execution_provider, ExecutionProvider::Cpu);
+
+        let back = ai_settings_in(&config);
+        assert_eq!(back.usage, AiUsage::Never);
+        assert_eq!(back.execution_provider, ExecutionProvider::Cpu);
+        std::fs::remove_dir_all(&config).ok();
+    }
+
+    #[test]
+    fn without_the_file_the_ai_is_allowed() {
+        // Пустой каталог — а значит, и настройки по умолчанию: ИИ включён.
+        let config = scratch("ai-default");
+        let settings = ai_settings_in(&config);
+        assert_eq!(settings.usage, AiUsage::Auto);
+        assert_eq!(settings.execution_provider, ExecutionProvider::Auto);
         std::fs::remove_dir_all(&config).ok();
     }
 

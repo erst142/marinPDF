@@ -49,14 +49,17 @@ pub enum Capability {
     PageDetection,
     /// Разметка страницы: границы абзацев, заголовков и колонтитулов.
     Layout,
+    /// Выпрямление изогнутого листа.
+    Dewarp,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 4] = [
+    pub const ALL: [Capability; 5] = [
         Capability::Translate,
         Capability::Ocr,
         Capability::PageDetection,
         Capability::Layout,
+        Capability::Dewarp,
     ];
 
     /// Начало идентификатора записей этой способности.
@@ -66,6 +69,7 @@ impl Capability {
             Capability::Ocr => "ocr/",
             Capability::PageDetection => "detect/",
             Capability::Layout => "layout/",
+            Capability::Dewarp => "dewarp/",
         }
     }
 }

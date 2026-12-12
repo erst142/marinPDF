@@ -19,6 +19,7 @@ import type {
   AiEndpointPublic,
   AiDiscoveredServer,
   AiManagerView,
+  AiSettings,
   AppEnvironment,
   SystemTheme,
   BatchAnswer,
@@ -33,6 +34,7 @@ import type {
   BoxRect,
   CompressOptions,
   CompressReport,
+  SizeForecast,
   TargetCompressOptions,
   TargetCompressReport,
   CoreError,
@@ -707,6 +709,15 @@ export const compressDocument = (
   output?: string,
   jobId?: string,
 ) => call<CompressReport>('compress_document', { source, options, output, jobId });
+
+/**
+ * Прогноз размера файла после сжатия по выбранным параметрам.
+ *
+ * Считает ядро: клиент не знает ни числа пикселей картинок, ни их
+ * разрешения на странице, а без этого прогноз был бы догадкой.
+ */
+export const estimateCompressedSize = (source: SourceRef, options?: CompressOptions) =>
+  call<SizeForecast>('estimate_compressed_size', { source, options });
 
 /** Сжатие до заданного размера: ядро само подбирает ступень. */
 export const compressToTargetSize = (
@@ -1441,6 +1452,19 @@ export const exportScanImages = (
  * памяти, а она меняется сама по себе. Обновляя строку в состоянии React, мы
  * оставили бы рядом приговоры, посчитанные минуту назад.
  */
+/**
+ * Настройки ИИ: мастер-выключатель и место счёта.
+ *
+ * Отдельные команды, а не часть окна менеджера: переключатель нужен и когда
+ * окно не открыто — перевод, распознавание и поиск границ должны знать о
+ * нём сами.
+ */
+export const aiSettings = () => call<AiSettings>('ai_settings');
+
+/** Записывает настройки ИИ и отдаёт то, что записалось. */
+export const aiSetSettings = (settings: AiSettings) =>
+  call<AiSettings>('ai_set_settings', { settings });
+
 export const aiManagerView = (capability: AiCapability) =>
   call<AiManagerView>('ai_manager_view', { capability });
 

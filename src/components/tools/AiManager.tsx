@@ -89,6 +89,7 @@ import {
   ScanText,
   Server,
   Sparkles,
+  FoldHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -136,6 +137,7 @@ const CATEGORIES: { id: AiCapability; label: MessageKey; icon: ReactNode }[] = [
   { id: 'ocr', label: 'tools.ai.categoryOcr', icon: <ScanText className="h-4 w-4" /> },
   { id: 'page-detection', label: 'tools.ai.categoryPageDetection', icon: <Crop className="h-4 w-4" /> },
   { id: 'layout', label: 'tools.ai.categoryLayout', icon: <FileText className="h-4 w-4" /> },
+  { id: 'dewarp', label: 'tools.ai.categoryDewarp', icon: <FoldHorizontal className="h-4 w-4" /> },
 ];
 
 /** Что окно обещает человеку в каждой категории. */
@@ -144,6 +146,7 @@ const CAPABILITY_NOTE: Record<AiCapability, MessageKey> = {
   ocr: 'tools.ai.noteOcr',
   'page-detection': 'tools.ai.notePageDetection',
   layout: 'tools.ai.noteLayout',
+  dewarp: 'tools.ai.noteDewarp',
 };
 
 /** Приговор о совместимости — цвет и короткая подпись. */

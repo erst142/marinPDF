@@ -190,7 +190,9 @@ pub fn model_path() -> PathBuf {
 pub fn status() -> LayoutModelStatus {
     let path = model_path();
     LayoutModelStatus {
-        available: path.is_file(),
+        // При выключенном ИИ модель не используется, и показывать её «на
+        // месте» нечестно: человек решил бы, что разметка работает.
+        available: crate::ai::enabled() && path.is_file(),
         path: crate::util::path_str(&path),
     }
 }
@@ -206,6 +208,11 @@ static LOADED: OnceLock<Mutex<Option<Loaded>>> = OnceLock::new();
 /// Работа с сессией модели: поднимается один раз, а если файл появился позже
 /// или его переставили — поднимается заново.
 fn with_session<T>(run: impl FnOnce(&mut Session) -> Option<T>) -> Option<T> {
+    // Мастер-выключатель ИИ: разметка страницы — работа нейросети, и при
+    // выключенном ИИ она не запускается вовсе.
+    if !crate::ai::enabled() {
+        return None;
+    }
     let path = model_path();
     if !path.is_file() {
         return None;

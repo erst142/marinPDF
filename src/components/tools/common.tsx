@@ -171,6 +171,7 @@ function downloadUrl(error: string): string | null {
 export function ToolPanel<T>({
   title,
   description,
+  descriptionText,
   icon,
   operation,
   onRun,
@@ -184,8 +185,12 @@ export function ToolPanel<T>({
   footerExtra,
   progress,
 }: {
-  title: string;
-  description?: string;
+  /** Заголовок панели — ключ словаря: перевод внутри панели. */
+  title: MessageKey;
+  /** Подпись под заголовком — тоже ключ. */
+  description?: MessageKey;
+  /** Подпись с подстановками (размер файла и подобное) — уже переведённая. */
+  descriptionText?: string;
   /** Значок инструмента — тот же, что на кнопке ленты. */
   icon?: ReactNode;
   operation: OperationState<T>;
@@ -222,8 +227,8 @@ export function ToolPanel<T>({
 
   return (
     <Panel
-      title={title}
-      description={description}
+      title={t(title)}
+      description={descriptionText ?? (description ? t(description) : undefined)}
       icon={icon}
       onClose={onClose}
       wide={wide}

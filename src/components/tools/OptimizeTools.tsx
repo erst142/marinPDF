@@ -14,6 +14,7 @@ import type {
   OcrJobProgress,
   OcrReport,
   RepairReport,
+  SizeForecast,
   TargetCompressReport,
 } from '../../api/types';
 import { useOpProgress } from '../../app/opprogress';
@@ -32,6 +33,7 @@ import {
   ProgressBar,
   Section,
   Segmented,
+  Slider,
   Select,
   formatBytes,
   formatDuration,
@@ -61,6 +63,27 @@ const LEVEL_HINTS: Record<CompressLevel, MessageKey> = {
   extreme: 'tools.optimize.hint.extreme',
 };
 
+/** Границы целевого размера: от 50 КБ до 4 ГБ. */
+const TARGET_MIN = 50 * 1024;
+const TARGET_MAX = 4096 * 1024 * 1024;
+/**
+ * Делений ползунка: на логарифмической шкале их тысяча — шаг меньше
+ * процента, а на линейной половина шкалы пришлась бы на мегабайты.
+ */
+const TARGET_STEPS = 1000;
+
+/** Положение ползунка для размера в байтах. */
+function targetPosition(bytes: number): number {
+  const clamped = Math.min(TARGET_MAX, Math.max(TARGET_MIN, bytes));
+  const ratio = Math.log(clamped / TARGET_MIN) / Math.log(TARGET_MAX / TARGET_MIN);
+  return Math.round(ratio * TARGET_STEPS);
+}
+
+/** Размер в байтах для положения ползунка. */
+function targetBytesAt(position: number): number {
+  return Math.round(TARGET_MIN * Math.pow(TARGET_MAX / TARGET_MIN, position / TARGET_STEPS));
+}
+
 export function CompressTool({ onClose }: ToolProps) {
    const { t } = useLang();
   const { active, notify } = useStore();
@@ -84,13 +107,66 @@ export function CompressTool({ onClose }: ToolProps) {
   const target = useOperation<TargetCompressReport>();
   const targetJob = useJob();
   const targetProgress = useOpProgress('compress', target.running, targetJob.id);
-  const [targetValue, setTargetValue] = useState(2);
-  const [targetUnit, setTargetUnit] = useState<'mb' | 'kb'>('mb');
-  const targetBytes = Math.round(
-    targetUnit === 'mb' ? targetValue * 1024 * 1024 : targetValue * 1024,
-  );
+  const [targetBytes, setTargetBytes] = useState(2 * 1024 * 1024);
+  // Прогноз размера считает ядро: клиент не знает ни числа пикселей
+  // картинок, ни их разрешения на странице, а без этого прогноз был бы
+  // догадкой.
+  //
+  // Запрос отложен: переключатели меняют значение десятками раз в
+  // секунду, а каждый прогноз — это чтение документа с диска.
+  const [forecast, setForecast] = useState<SizeForecast | null>(null);
+  const [forecastBusy, setForecastBusy] = useState(false);
+  useEffect(() => {
+    if (!active?.info) return;
+    let alive = true;
+    setForecastBusy(true);
+    const timer = window.setTimeout(() => {
+      void api
+        .estimateCompressedSize(sourceOf(active), {
+          level,
+          grayscale,
+          jbig2,
+          stripMetadata,
+          normalizeBackground,
+          deskew,
+          targetDpi: custom ? dpi : null,
+          jpegQuality: custom ? quality : null,
+        })
+        .then((result) => {
+          if (!alive) return;
+          setForecast(result);
+          setForecastBusy(false);
+        })
+        .catch(() => {
+          if (!alive) return;
+          setForecast(null);
+          setForecastBusy(false);
+        });
+    }, 350);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    active,
+    level,
+    grayscale,
+    jbig2,
+    stripMetadata,
+    normalizeBackground,
+    deskew,
+    custom,
+    dpi,
+    quality,
+  ]);
 
   if (!active?.info) return null;
+
+  // На сколько процентов файл поменьше по прогнозу.
+  const forecastSaving =
+    forecast && forecast.originalSize > 0
+      ? Math.max(0, Math.round((1 - forecast.estimatedSize / forecast.originalSize) * 100))
+      : 0;
 
   const runTarget = async () => {
     const output = await api.pickSavePath(
@@ -155,7 +231,7 @@ export function CompressTool({ onClose }: ToolProps) {
   return (
     <ToolPanel
       title="tools.optimize.compress.title"
-      description={t('tools.optimize.compress.description', { size: formatBytes(active.info.sizeBytes) })}
+      descriptionText={t('tools.optimize.compress.description', { size: formatBytes(active.info.sizeBytes) })}
       icon={<Minimize2 className="h-3.5 w-3.5" />}
       operation={operation}
       onRun={run}
@@ -198,6 +274,47 @@ export function CompressTool({ onClose }: ToolProps) {
             <RevealButton path={operation.result.outcome.outputs[0]} />
           </div>
         )}
+
+        <Section title={t('tools.optimize.forecastSection')}>
+          {forecast ? (
+            <div className="space-y-2" aria-busy={forecastBusy}>
+              <div className="flex items-baseline gap-2">
+                <span className="text-sm tabular-nums text-muted">
+                  {formatBytes(forecast.originalSize)}
+                </span>
+                <span className="text-sm text-muted">→</span>
+                <span className="text-2xl font-semibold tabular-nums text-primary">
+                  ≈ {formatBytes(forecast.estimatedSize)}
+                </span>
+              </div>
+              <DataRow
+                label={t('tools.optimize.forecastSaving')}
+                value={`${forecastSaving} %`}
+              />
+              <DataRow
+                label={t('tools.optimize.forecastImages')}
+                value={t('tools.optimize.forecastImagesValue', {
+                  reshaped: forecast.imagesReshaped,
+                  total: forecast.imagesReshaped + forecast.imagesKept,
+                })}
+              />
+              <p className="text-[11px] leading-relaxed text-faint">
+                {forecast.approximate
+                  ? t('tools.optimize.forecastNoImages')
+                  : t('tools.optimize.forecastNote')}
+              </p>
+              {jbig2 && (
+                <p className="text-[11px] leading-relaxed text-faint">
+                  {t('tools.optimize.forecastJbig2')}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-[11px] leading-relaxed text-faint">
+              {t('tools.optimize.forecastPending')}
+            </p>
+          )}
+        </Section>
 
         <Section title={t('tools.optimize.levelSection')}>
           <Segmented
@@ -272,26 +389,21 @@ export function CompressTool({ onClose }: ToolProps) {
           <p className="mb-2 text-[11px] leading-relaxed text-muted">
             {t('tools.optimize.targetHint')}
           </p>
-          <div className="flex items-end gap-2">
-            <div className="w-28">
-              <NumberInput
-                value={targetValue}
-                onChange={(value) => setTargetValue(Math.max(0.05, value))}
-                min={0.05}
-                max={4096}
-                step={0.5}
-              />
-            </div>
-            <div className="w-24">
-              <Segmented
-                value={targetUnit}
-                onChange={setTargetUnit}
-                options={[
-                  { value: 'mb', label: t('tools.optimize.unit.mb') },
-                  { value: 'kb', label: t('tools.optimize.unit.kb') },
-                ]}
-              />
-            </div>
+          <div className="flex items-center gap-3">
+            <Slider
+              className="min-w-0 flex-1"
+              label={t('tools.optimize.targetSection')}
+              value={targetPosition(targetBytes)}
+              onChange={(position) => setTargetBytes(targetBytesAt(position))}
+              min={0}
+              max={TARGET_STEPS}
+              valueText={formatBytes(targetBytes)}
+            />
+            <span className="w-20 shrink-0 text-right text-xs tabular-nums text-primary">
+              {formatBytes(targetBytes)}
+            </span>
+          </div>
+          <div className="mt-3 flex items-center gap-2">
             <Button
               variant="secondary"
               loading={target.running}
@@ -329,10 +441,7 @@ export function CompressTool({ onClose }: ToolProps) {
               <button
                 key={size}
                 type="button"
-                onClick={() => {
-                  setTargetUnit('mb');
-                  setTargetValue(size);
-                }}
+                onClick={() => setTargetBytes(size * 1024 * 1024)}
                 className="rounded-lg border border-line px-2 py-1 text-[11px] text-muted transition-colors hover:bg-raised hover:text-primary"
               >
                 {size} {t('tools.optimize.unit.mb')}
@@ -680,7 +789,7 @@ export function OcrTool({ onClose }: ToolProps) {
         setStopping(true);
         void api.cancelOcr(job.current).catch(() => undefined);
       }}
-      runLabel={mode === 'text' ? actionKey('ocr') : 'tools.ocr.createSearchable'}
+      runLabel={mode === 'text' ? actionKey('ocr') : t('tools.ocr.createSearchable')}
       disabled={!ready}
     >
       <div className="space-y-5">

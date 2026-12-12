@@ -24,6 +24,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 
 import { formatCommand, nextSize, type FormatCommand } from '../app/hotkeys';
+import { undoInField, useTextHistory } from '../app/textundo';
 import {
   isTransparent,
   noteFontCss,
@@ -151,6 +152,8 @@ export function NoteComposer({
     }
   };
   const [text, setText] = useState(initialText);
+  // История набора: своя отмена браузера в контролируемом поле не работает.
+  const history = useTextHistory();
   // Высота рамки — та, что задал человек, протянув её мышью. Под текст она
   // не растёт (кроме «машинки»): не влезшее ядро уводит на новые листы, а
   // не обрезает молча.
@@ -328,9 +331,15 @@ export function NoteComposer({
         ref={field}
         aria-label={t('editor.note.composer.aria')}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => {
+          const next = event.target.value;
+          history.record(text, next);
+          setText(next);
+        }}
         onKeyDown={(event) => {
           event.stopPropagation();
+          // Ctrl+Z в поле отменяет набор, а не правку документа.
+          if (undoInField(event, history, text, setText)) return;
           const command = formatCommand(event);
           if (command) {
             event.preventDefault();

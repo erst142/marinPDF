@@ -447,6 +447,34 @@ fn read_lines(
     Ok(words)
 }
 
+/// Сколько строк текста видит детектор на странице.
+///
+/// `None` — детектор не установлен: спрашивать нечем.
+///
+/// Нужен для проверки рамки: если внутри рамки строк нет, то рамка поставлена
+/// не по листу, а по чему-то другому.
+pub fn count_lines(image: &DynamicImage) -> Option<usize> {
+    if !crate::ai::enabled() {
+        return None;
+    }
+    let entry = catalog::installed(Capability::Ocr, |entry| {
+        matches!(entry.contract, Contract::PpocrDet(_))
+    })
+    .into_iter()
+    .next()?;
+    let Contract::PpocrDet(contract) = &entry.contract else {
+        return None;
+    };
+    let mut map = cache().lock().ok()?;
+    if !map.contains_key(&entry.id) {
+        let loaded = load_detector(&entry).ok()?;
+        map.insert(entry.id.clone(), loaded);
+    }
+    let detector = map.get_mut(&entry.id)?;
+    let boxes = detect(&mut detector.session, image, contract, &entry.title).ok()?;
+    Some(boxes.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

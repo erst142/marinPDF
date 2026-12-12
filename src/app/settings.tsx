@@ -42,6 +42,7 @@ import {
 
 import * as api from '../api/client';
 import type {
+  AiSettings,
   DetectMode,
   OfficeEngineId,
   PrintDuplex,
@@ -79,6 +80,13 @@ export interface AppSettings {
   officeEngine: OfficeEngineId;
   /** Настройки переводчика: служба, направление, ключ. */
   translation: TranslationConfig;
+  /**
+   * Настройки ИИ: мастер-выключатель и место счёта.
+   *
+   * Живут в ядре (см. `api.aiSettings`), а здесь — их копия для первого
+   * кадра: пока ядро не ответило, переключатель уже должен быть виден.
+   */
+  ai: AiSettings;
   /**
    * Подпись под примечаниями рецензирования — как «Имя пользователя» в
    * Word. Пустая — возьмётся имя учётной записи Windows.
@@ -251,6 +259,10 @@ export interface ScanSettings {
   valueThreshold: number;
   /** Порог по насыщенности — он и спасает цветные печати. */
   saturationThreshold: number;
+  /** Выравнивать освещение: убрать тень от руки и перепад света. */
+  illumination: boolean;
+  /** Выпрямлять изогнутый лист: согнутый пополам снимок идёт дугой. */
+  dewarp: boolean;
 }
 
 /** Куда вставлять отсканированное в открытый документ. */
@@ -316,7 +328,9 @@ const DEFAULTS: AppSettings = {
     autoDetect: true,
     detectMode: 'auto',
     autoRotate: false,
-    filter: 'original',
+    filter: 'auto',
+    illumination: true,
+    dewarp: true,
     paper: 'auto',
     insertAt: 'end',
     binarizationStrength: 0.2,
@@ -325,6 +339,13 @@ const DEFAULTS: AppSettings = {
     saturationThreshold: 0.2,
   },
   officeEngine: 'auto',
+  ai: {
+    // Нейросети помогают, как получится. Запрещать их — дело человека, а
+    // не умолчание: в «Авто» приложение ведёт себя как обычно.
+    usage: 'auto',
+    // Крупные модели перевода — на видеокарте, мелкие — на процессоре.
+    executionProvider: 'auto',
+  },
   translation: {
     provider: 'local',
     source: 'auto',
@@ -473,9 +494,11 @@ function normalize(raw: unknown): AppSettings {
       autoRotate: pickBool(scan.autoRotate, DEFAULTS.scan.autoRotate),
       filter: pick(
         scan.filter,
-        ['original', 'magic-color', 'black-and-white', 'grayscale'] as const,
+        ['auto', 'original', 'magic-color', 'black-and-white', 'grayscale'] as const,
         DEFAULTS.scan.filter,
       ),
+      illumination: pickBool(scan.illumination, DEFAULTS.scan.illumination),
+      dewarp: pickBool(scan.dewarp, DEFAULTS.scan.dewarp),
       paper: pick(
         scan.paper,
         ['auto', 'a3', 'a4', 'a5', 'letter', 'legal'] as const,
@@ -507,6 +530,18 @@ function normalize(raw: unknown): AppSettings {
       DEFAULTS.officeEngine,
     ),
     translation: { ...DEFAULTS.translation, ...(value.translation ?? {}) },
+    ai: {
+      usage: pick(
+        value.ai?.usage,
+        ['auto', 'never'] as const,
+        DEFAULTS.ai.usage,
+      ),
+      executionProvider: pick(
+        value.ai?.executionProvider,
+        ['auto', 'cpu', 'direct-ml'] as const,
+        DEFAULTS.ai.executionProvider,
+      ),
+    },
     reviewAuthor: pickString(value.reviewAuthor, DEFAULTS.reviewAuthor),
   };
 }
@@ -572,6 +607,8 @@ interface SettingsValue extends AppSettings {
   setScan: (patch: Partial<ScanSettings>) => void;
   setOfficeEngine: (engine: OfficeEngineId) => void;
   setTranslation: (patch: Partial<TranslationConfig>) => void;
+  /** Настройки ИИ: мастер-выключатель и место счёта. */
+  setAi: (patch: Partial<AiSettings>) => void;
   setReviewAuthor: (name: string) => void;
   /** Вернуть умолчания. Подпись рецензиента сохраняется: это не вид. */
   reset: () => void;
@@ -680,6 +717,35 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }));
   }, []);
 
+  // Настройки ИИ живут в ядре: там их читает всё, что считает на нейросетях.
+  // Здесь — только отражение, и источник правды — ядро, поэтому при старте
+  // спрашиваем его и выравниваем своё состояние по ответу.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .aiSettings()
+      .then((saved) => {
+        if (!cancelled) {
+          setSettings((current) => ({ ...current, ai: saved }));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const setAi = useCallback(
+    (patch: Partial<AiSettings>) => {
+      const next = { ...settings.ai, ...patch };
+      setSettings((current) => ({ ...current, ai: next }));
+      // Записываем в ядро же: переключатель должен действовать и без окна
+      // настроек — перевод и распознавание читают его оттуда.
+      api.aiSetSettings(next).catch(() => undefined);
+    },
+    [settings.ai],
+  );
+
   const setReviewAuthor = useCallback((reviewAuthor: string) => {
     setSettings((current) => ({ ...current, reviewAuthor }));
   }, []);
@@ -705,6 +771,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       setScan,
       setOfficeEngine,
       setTranslation,
+      setAi,
       setReviewAuthor,
       reset,
     }),
@@ -718,6 +785,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       setScan,
       setOfficeEngine,
       setTranslation,
+      setAi,
       setReviewAuthor,
       reset,
     ],

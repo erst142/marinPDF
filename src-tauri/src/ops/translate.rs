@@ -380,7 +380,16 @@ impl Service {
     /// Служба для настроек перевода. Локальной модели служба не нужна.
     pub fn resolve(config: &TranslationConfig) -> AppResult<Option<Service>> {
         let builtin = match config.provider {
-            Provider::Local => return Ok(None),
+            Provider::Local => {
+                // Мастер-выключатель ИИ: локальные модели при выключенном ИИ
+                // не запускаются. Службы — и облачные, и локальные серверы —
+                // под него не попадают: это отдельные программы, которые
+                // человек запустил и настроил сам.
+                if !crate::ai::enabled() {
+                    return Err(crate::ai::disabled());
+                }
+                return Ok(None);
+            }
             Provider::Custom => {
                 let endpoint = custom_endpoint(config)?;
                 let key = endpoint.key();
@@ -1248,6 +1257,10 @@ pub fn check_ready(config: &TranslationConfig) -> AppResult<()> {
         // старт. Важно другое — что служба выбрана, существует и с ключом.
         Service::resolve(config)?;
         return Ok(());
+    }
+    // Локальная модель — тоже нейросеть, и при выключенном ИИ её не будет.
+    if !crate::ai::enabled() {
+        return Err(crate::ai::disabled());
     }
     let source = nmt::normalize_language(&config.source);
     let target = nmt::normalize_language(&config.target);

@@ -640,7 +640,7 @@ impl CachedDecoder {
     /// квантованных моделей шкала квантования считается по всему тензору, и
     /// в пачке из нескольких строк она одна на всех. Добавленная пустая строка
     /// меняет квант для соседних, и перевод абзаца выходит другим — измеренно
-    /// (см. комментарий выше). Пачка, безопасная для перевода, есть только у
+    /// (см. грабли в CLAUDE.md). Пачка, безопасная для перевода, есть только у
     /// движка Firefox Translations: там абзацы независимы.
     fn generate(
         &mut self,
@@ -1144,6 +1144,12 @@ pub fn translate(
     target: &str,
     requested: Option<&str>,
 ) -> AppResult<String> {
+    // Мастер-выключатель ИИ: локальные модели при выключенном ИИ не
+    // запускаются вовсе. Службы — и облачные, и локальные серверы — под него
+    // не попадают: это отдельные программы, которые человек настроил сам.
+    if !crate::ai::enabled() {
+        return Err(crate::ai::disabled());
+    }
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Ok(String::new());
@@ -1543,6 +1549,11 @@ pub fn translate_batch(
     target: &str,
     requested: Option<&str>,
 ) -> AppResult<Vec<String>> {
+    // Тот же запрет, что и у одиночного перевода: пачка идёт тем же
+    // локальным движком.
+    if !crate::ai::enabled() {
+        return Err(crate::ai::disabled());
+    }
     if texts.is_empty() {
         return Ok(Vec::new());
     }

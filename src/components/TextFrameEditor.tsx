@@ -40,6 +40,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import type { InlineSpan, TextAlign, TextFrameEdit, TextFrameInfo, ViewRect } from '../api/types';
 import { familyOfFont, fontCss, fontName, useSystemFonts } from '../app/fonts';
 import { formatCommand, nextSize, type FormatCommand } from '../app/hotkeys';
+import { undoInField, useTextHistory } from '../app/textundo';
 import type { MessageKey } from '../lang/areas';
 import { useLang } from '../lang/react';
 import type { SheetBox } from './NoteComposer';
@@ -753,6 +754,8 @@ export function TextFrameEditor({
   const [floor, setFloor] = useState(frame ? 0 : startRect.height);
   const [mode, setMode] = useState<'border' | 'text'>(startMode);
   const [sel, setSel] = useState({ from: 0, to: 0 });
+  // История набора: своя отмена браузера в контролируемом поле не работает.
+  const history = useTextHistory();
   const [guides, setGuides] = useState<number[]>([]);
   const [blink, setBlink] = useState(true);
   const done = useRef(false);
@@ -953,6 +956,13 @@ export function TextFrameEditor({
     const updated = replaceRange(spansRef.current, from, endPrev, next.slice(from, endNext), typingRef.current);
     spansRef.current = updated;
     setSpans(updated);
+  };
+
+  /** Отмена набора: прежний текст и каретка в его конце. */
+  const restore = (value: string) => {
+    applyText(value);
+    // Каретка — в конец возвращённого текста: отмена должна быть видна сразу.
+    select(value.length, value.length);
   };
 
   const styleSpan = sel.from === sel.to ? typing : (spanAt(spans, Math.min(sel.from, sel.to)) ?? typing);
@@ -1351,6 +1361,9 @@ export function TextFrameEditor({
       applyFormat(command);
       return;
     }
+    // Ctrl+Z в поле отменяет набор, а не правку документа: сочетание
+    // принадлежит полю.
+    if (undoInField(event, history, text, restore)) return;
     if (ctrl && !event.altKey && event.code === 'KeyA') {
       event.preventDefault();
       select(0, text.length);
@@ -1605,7 +1618,11 @@ export function TextFrameEditor({
           ref={field}
           value={text}
           onChange={(event) => {
-            applyText(event.target.value);
+            const next = event.target.value;
+            // Набор помним сами: своя отмена браузера в контролируемом поле
+            // молчит (см. `app/textundo`).
+            history.record(text, next);
+            applyText(next);
             sync();
           }}
           onSelect={sync}

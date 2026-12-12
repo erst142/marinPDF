@@ -291,6 +291,11 @@ function FilterSlider({
 }
 
 const FILTER_OPTIONS: { value: ScanFilter; label: MessageKey; hint: MessageKey }[] = [
+  {
+    value: 'auto',
+    label: "dialogs.docScanner.filter.auto",
+    hint: "dialogs.docScanner.filter.autoHint",
+  },
   { value: 'original', label: "dialogs.docScanner.original", hint: "dialogs.docScanner.filter.originalHint" },
   {
     value: 'magic-color',
@@ -410,7 +415,7 @@ export function DocumentScannerTool({ onClose }: ToolProps) {
   // Ключ параметров фильтра: по нему видно, что настройки поменялись, — по
   // самим полям это не прочитать, а пересчитывать предпросмотр надо именно
   // тогда.
-  const filterParamsKey = `${settings.scan.paletteSize}|${settings.scan.valueThreshold}|${settings.scan.saturationThreshold}|${settings.scan.binarizationStrength}`;
+  const filterParamsKey = `${settings.scan.paletteSize}|${settings.scan.valueThreshold}|${settings.scan.saturationThreshold}|${settings.scan.binarizationStrength}|${settings.scan.illumination}`;
   const exporting = useOperation<OpOutcome>();
   // Родитель убирает окно сам, поэтому закрытие отложено: сначала гаснет
   // карточка, и только потом окно исчезает.
@@ -476,6 +481,8 @@ export function DocumentScannerTool({ onClose }: ToolProps) {
         valueThreshold: settings.scan.valueThreshold,
         saturationThreshold: settings.scan.saturationThreshold,
         binarizationStrength: settings.scan.binarizationStrength,
+        illumination: settings.scan.illumination,
+        dewarp: settings.scan.dewarp,
       }),
     [settings.scan],
   );

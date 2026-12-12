@@ -139,9 +139,12 @@ fn лупа_создаётся_и_рисуется() {
         return;
     };
     let screen = sample::virtual_screen();
+    // Лупу рисуем в углу экрана, а не в центре: в центре она накрывала бы
+    // точку, которую рядом читает другой тест (снимок против `GetPixel`), и
+    // тот видел бы два разных цвета.
     let point = windows::Win32::Foundation::POINT {
-        x: (screen.left + screen.right) / 2,
-        y: (screen.top + screen.bottom) / 2,
+        x: screen.left + 1,
+        y: screen.top + 1,
     };
     capture.grab(point.x - 7, point.y - 7);
     let color = sample::average(capture.frame(), Probe::Single, point.x, point.y);

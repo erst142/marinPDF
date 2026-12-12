@@ -227,8 +227,8 @@ export function BatchTool({ onClose }: ToolProps) {
   return (
     <ToolPanel
       wide
-      title={t('catalog.action.batch')}
-      description={t('tools.batch.description')}
+      title="catalog.action.batch"
+      description="tools.batch.description"
       icon={<Sparkles className="h-3.5 w-3.5" />}
       operation={operation}
       onRun={run}

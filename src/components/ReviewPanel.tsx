@@ -32,6 +32,7 @@ import { isTypingTarget, signal, SIGNALS } from '../app/hotkeys';
 import { formatReviewDate, useReview } from '../app/review';
 import { useSettings } from '../app/settings';
 import { useStore } from '../app/store';
+import { undoInField, useTextHistory } from '../app/textundo';
 import { useView } from '../app/view';
 import type { MessageKey } from '../lang/areas';
 import { useLang } from '../lang/react';
@@ -53,6 +54,9 @@ export function ReviewPanel() {
   const settings = useSettings();
   const { active } = useStore();
   const [filter, setFilter] = useState<Filter>('all');
+  // История набора в поле подписи: своя отмена браузера в контролируемом
+  // поле не работает.
+  const authorHistory = useTextHistory();
   const [collapsed, setCollapsed] = useState(false);
   // Окно стоит у правого края под лентой; утащенное — там, куда утащили.
   const [place, setPlace] = useState<{ x: number; y: number } | null>(null);
@@ -188,11 +192,20 @@ export function ReviewPanel() {
                 id="review-author"
                 value={settings.reviewAuthor}
                 placeholder={t('editor.review.author')}
-                onChange={(event) => settings.setReviewAuthor(event.target.value)}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  authorHistory.record(settings.reviewAuthor, next);
+                  settings.setReviewAuthor(next);
+                }}
+                onKeyDown={(event) => {
+                  if (undoInField(event, authorHistory, settings.reviewAuthor, settings.setReviewAuthor)) {
+                    return;
+                  }
+                }}
                 className="h-6 min-w-0 flex-1 rounded border border-line bg-base px-1.5 text-[11px] text-primary outline-none focus-visible:border-line-strong"
               />
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               {FILTERS.map((item) => (
                 <button
                   key={item.value}
@@ -210,45 +223,50 @@ export function ReviewPanel() {
                 </button>
               ))}
               <span className="flex-1" />
-              <Tooltip label={t('editor.review.comment.hint')}>
-                <button
-                  type="button"
-                  onClick={() => signal(SIGNALS.newComment)}
-                  className="flex items-center gap-1 rounded border border-line-mid px-1.5 py-0.5 text-[11px] text-secondary transition-colors hover:border-warning-line hover:text-warning-fg"
-                >
-                  <MessageSquarePlus className="h-3.5 w-3.5" />
-                  {t('editor.review.comment')}
-                </button>
-              </Tooltip>
-              <Tooltip label={t('editor.review.clear.hint')}>
-                <button
-                  type="button"
-                  aria-label={t('editor.review.clear.aria')}
-                  disabled={review.threads.length === 0}
-                  onClick={(event) => {
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    setCleanup({ x: rect.left, y: rect.bottom + 4 });
-                  }}
-                  className="flex items-center gap-1 rounded border border-line-mid px-1.5 py-0.5 text-[11px] text-secondary transition-colors hover:border-danger-line hover:text-danger-fg disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Eraser className="h-3.5 w-3.5" />
-                </button>
-              </Tooltip>
-              <Tooltip label={t('editor.review.area.hint')}>
-                <button
-                  type="button"
-                  onClick={() => view.toggleEditor('review')}
-                  className={clsx(
-                    'flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] transition-colors',
-                    view.editorOnPage?.action === 'review'
-                      ? 'border-warning-line bg-warning-soft text-warning-fg'
-                      : 'border-line-mid text-secondary hover:border-warning-line hover:text-warning-fg',
-                  )}
-                >
-                  <Square className="h-3.5 w-3.5" />
-                  {t('editor.review.area.button')}
-                </button>
-              </Tooltip>
+              {/* Ряд узкий: фильтры и действия не помещаются в одну
+                  строку — действия переносятся вниз и встают вправо. Иначе
+                  последние кнопки вылезают за край панели. */}
+              <div className="ml-auto flex items-center gap-1">
+                <Tooltip label={t('editor.review.comment.hint')}>
+                  <button
+                    type="button"
+                    onClick={() => signal(SIGNALS.newComment)}
+                    className="flex items-center gap-1 rounded border border-line-mid px-1.5 py-0.5 text-[11px] text-secondary transition-colors hover:border-warning-line hover:text-warning-fg"
+                  >
+                    <MessageSquarePlus className="h-3.5 w-3.5" />
+                    {t('editor.review.comment')}
+                  </button>
+                </Tooltip>
+                <Tooltip label={t('editor.review.clear.hint')}>
+                  <button
+                    type="button"
+                    aria-label={t('editor.review.clear.aria')}
+                    disabled={review.threads.length === 0}
+                    onClick={(event) => {
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      setCleanup({ x: rect.left, y: rect.bottom + 4 });
+                    }}
+                    className="flex items-center gap-1 rounded border border-line-mid px-1.5 py-0.5 text-[11px] text-secondary transition-colors hover:border-danger-line hover:text-danger-fg disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Eraser className="h-3.5 w-3.5" />
+                  </button>
+                </Tooltip>
+                <Tooltip label={t('editor.review.area.hint')}>
+                  <button
+                    type="button"
+                    onClick={() => view.toggleEditor('review')}
+                    className={clsx(
+                      'flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] transition-colors',
+                      view.editorOnPage?.action === 'review'
+                        ? 'border-warning-line bg-warning-soft text-warning-fg'
+                        : 'border-line-mid text-secondary hover:border-warning-line hover:text-warning-fg',
+                    )}
+                  >
+                    <Square className="h-3.5 w-3.5" />
+                    {t('editor.review.area.button')}
+                  </button>
+                </Tooltip>
+              </div>
             </div>
           </div>
 
@@ -337,6 +355,9 @@ function ThreadCard({ thread }: { thread: ReviewThread }) {
   const focused = view.reviewFocus === thread.id;
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const [answer, setAnswer] = useState('');
+  // История набора ответа: своя отмена браузера в контролируемом поле не
+  // работает.
+  const answerHistory = useTextHistory();
   const [menu, setMenu] = useState<{ position: MenuPosition; actions: (MenuAction | 'separator')[] } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -540,9 +561,15 @@ function ThreadCard({ thread }: { thread: ReviewThread }) {
             value={answer}
             rows={1}
             placeholder={t('editor.review.reply.placeholder')}
-            onChange={(event) => setAnswer(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value;
+              answerHistory.record(answer, next);
+              setAnswer(next);
+            }}
             onKeyDown={(event) => {
               event.stopPropagation();
+              // Ctrl+Z в поле отменяет набор, а не правку документа.
+              if (undoInField(event, answerHistory, answer, setAnswer)) return;
               if (event.key === 'Enter' && !event.shiftKey && !isComposingEvent(event.nativeEvent)) {
                 event.preventDefault();
                 void sendReply();
@@ -583,15 +610,23 @@ function InlineEditor({
   busy: boolean;
 }) {
   const { t } = useLang();
+  // История набора: своя отмена браузера в контролируемом поле не работает.
+  const history = useTextHistory();
   return (
     <div className="space-y-1" onClick={(event) => event.stopPropagation()}>
       <textarea
         autoFocus
         value={value}
         rows={2}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => {
+          const next = event.target.value;
+          history.record(value, next);
+          onChange(next);
+        }}
         onKeyDown={(event) => {
           event.stopPropagation();
+          // Ctrl+Z в поле отменяет набор, а не правку документа.
+          if (undoInField(event, history, value, onChange)) return;
           if (event.key === 'Escape') onCancel();
           if (event.key === 'Enter' && !event.shiftKey && !isComposingEvent(event.nativeEvent)) {
             event.preventDefault();

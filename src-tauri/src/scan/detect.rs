@@ -134,26 +134,76 @@ const MIN_SCORE: f32 = 0.45;
 /// разбора Dropbox про их сканер), поэтому «самый крупный» регулярно
 /// оказывался рамкой вокруг текстового блока или куском стола.
 pub fn detect_boundaries(image: &DynamicImage) -> BoundaryResult {
-    let (full_width, full_height) = (image.width(), image.height());
-    let full_area = (full_width as f32) * (full_height as f32);
+    let working = working_of(image);
+    let candidates = algorithmic_candidates(image, &working);
+    finish_pick(choose(&candidates, &working, image), image, &working)
+}
 
-    let gray = image.to_luma8();
-    let working = downscale_gray(&gray, WORKING_SIZE);
+/// Всё, что нужно для оценки кандидатов: уменьшенная копия, её края, окно
+/// поиска края и множитель обратного пересчёта в координаты исходника.
+struct Working {
+    /// Уменьшенная копия в оттенках серого.
+    gray: GrayImage,
+    /// Карта краёв уменьшенной копии.
+    edges: GrayImage,
+    /// Радиус окна поиска края, в пикселях уменьшенной копии.
+    radius: i32,
+    /// Во сколько раз копия меньше исходника.
+    scale: f32,
+}
+
+/// Готовит уменьшенную копию и всё, что считается по ней.
+fn working_of(image: &DynamicImage) -> Working {
+    let gray = downscale_gray(&image.to_luma8(), WORKING_SIZE);
     // Коэффициент обратного пересчёта в координаты исходника.
-    let scale = full_width as f32 / working.width().max(1) as f32;
-
-    let edges = edge_map(&working);
+    let scale = image.width() as f32 / gray.width().max(1) as f32;
+    let edges = edge_map(&gray);
     // Окно поиска края соразмерно разрешению снимка.
     let radius = edge_radius(scale);
-    let mut candidates = find_quads(&working);
-    candidates.extend(hough_quads(&working, &edges));
+    Working {
+        gray,
+        edges,
+        radius,
+        scale,
+    }
+}
 
-    let mut best = candidates
+/// Рамка-кандидат: углы и две оценки.
+#[derive(Clone)]
+struct Candidate {
+    /// Углы в координатах уменьшенной копии.
+    quad: Quad,
+    /// Общая оценка: одна мера для всех движков — насколько рамка лежит на
+    /// настоящем краю листа.
+    score: f32,
+    /// Уверенность движка в своей рамке: у сети — её собственная вероятность,
+    /// у математики — её оценка кандидата.
+    confidence: f32,
+    /// Кто предложил рамку.
+    source: BoundarySource,
+}
+
+/// Кандидаты математики: контуры, прямые Хафа и запасной путь по содержимому.
+fn algorithmic_candidates(image: &DynamicImage, working: &Working) -> Vec<Candidate> {
+    let area = (working.gray.width() * working.gray.height()) as f32;
+    let mut quads = find_quads(&working.gray);
+    quads.extend(hough_quads(&working.gray, &working.edges));
+
+    let mut candidates: Vec<Candidate> = quads
         .into_iter()
         .filter(|quad| quad.is_convex() && is_plausible_sheet(quad))
-        .map(|quad| (score(&quad, &edges, &working, radius), quad))
-        .filter(|(value, _)| *value >= MIN_SCORE)
-        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        .filter(|quad| quad.area() / area.max(1.0) >= MIN_AREA_RATIO)
+        .map(|quad| {
+            let value = score(&quad, &working.edges, &working.gray, working.radius);
+            Candidate {
+                confidence: value,
+                score: value,
+                quad,
+                source: BoundarySource::Algorithmic,
+            }
+        })
+        .filter(|candidate| candidate.score >= MIN_SCORE)
+        .collect();
 
     // Второй заход — когда первый не справился или справился сомнительно.
     //
@@ -163,47 +213,220 @@ pub fn detect_boundaries(image: &DynamicImage) -> BoundaryResult {
     // перепаду: у блока текста внутри **темнее**, чем снаружи, — снаружи поле
     // листа. Такой победитель, как и победитель с невысокой оценкой, второй
     // заход не отменяет, а лишь соревнуется с ним: побеждает большая оценка.
-    //
-    // Уверенную находку на контрастном фоне второй заход не трогает вовсе —
-    // ответ там остаётся прежним до пикселя.
-    let big_enough = |quad: &Quad| quad.scaled(scale).area() / full_area.max(1.0) >= MIN_AREA_RATIO;
-    best = best.filter(|(_, quad)| big_enough(quad));
-    let doubtful = match &best {
+    let doubtful = match candidates
+        .iter()
+        .max_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal))
+    {
         None => true,
-        Some((value, quad)) => {
-            *value < CONFIDENT_SCORE || border_delta(quad, &working).is_none_or(|delta| delta < 0.0)
+        Some(best) => {
+            best.score < CONFIDENT_SCORE
+                || border_delta(&best.quad, &working.gray).is_none_or(|delta| delta < 0.0)
         }
     };
     if doubtful {
-        if let Some(faint) = faint_sheet(image, &working, radius).filter(|(_, quad)| big_enough(quad)) {
-            if best.as_ref().is_none_or(|(value, _)| faint.0 > *value) {
-                best = Some(faint);
+        if let Some((value, quad)) = faint_sheet(image, &working.gray, working.radius) {
+            if quad.area() / area.max(1.0) >= MIN_AREA_RATIO {
+                let candidate = Candidate {
+                    confidence: value,
+                    score: value,
+                    quad,
+                    source: BoundarySource::Algorithmic,
+                };
+                // Сравниваем собственные меры движков, а не общую.
+                //
+                // У усиленных каналов своя калибровка, и для слабого края
+                // она честнее общей меры: общая мера занижает слабый край
+                // намеренно (опора на края там мала), и рамка листа на
+                // белом столе проиграла бы рамке вокруг текста, у которой
+                // края настоящие, хоть и не те.
+                if candidates
+                    .iter()
+                    .all(|existing| candidate.confidence > existing.confidence)
+                {
+                    candidates.push(candidate);
+                }
             }
         }
     }
 
-    if let Some((value, quad)) = best {
-        let scaled = quad.scaled(scale);
-        let ratio = scaled.area() / full_area.max(1.0);
-        if ratio >= MIN_AREA_RATIO {
-            return BoundaryResult {
-                quad: scaled,
-                detected: true,
-                area_ratio: ratio,
-                score: value,
-                source: BoundarySource::Algorithmic,
-                note: None,
-            };
+    // Подгонка сторон под настоящий край — до оценки, чтобы рамки сравнивались
+    // уже уточнёнными.
+    candidates
+        .into_iter()
+        .map(|mut candidate| {
+            candidate.quad = refine_in(&working.gray, &candidate.quad);
+            candidate.score = score(&candidate.quad, &working.edges, &working.gray, working.radius);
+            candidate
+        })
+        .collect()
+}
+
+/// Рамки, предложенные сетями: все скачанные модели, а не только первая.
+///
+/// Вторая модель — не голосование, а ещё один претендент: регрессия углов
+/// отвечает «где четыре угла», маска — «какие пиксели лист», и на разных
+/// снимках лучше отвечает та или другая.
+fn neural_candidates(image: &DynamicImage, working: &Working) -> Vec<Candidate> {
+    let mut candidates = Vec::new();
+    for entry in super::neural::installed_models() {
+        let attempt = match &entry.contract {
+            Contract::CornerRegression(_) => corner_boundaries(&entry, image, AUTO_NEURAL_CONFIDENCE),
+            Contract::DocumentMask(_) => mask_boundaries(&entry, image),
+            _ => continue,
+        };
+        let Ok(found) = attempt else { continue };
+        // Рамка сети пришла в координатах исходника — переводим в уменьшенную
+        // копию, где считается общая мера.
+        let quad = found.quad.scaled(1.0 / working.scale);
+        candidates.push(Candidate {
+            score: score(&quad, &working.edges, &working.gray, working.radius),
+            confidence: found.score,
+            quad,
+            source: BoundarySource::Neural,
+        });
+    }
+    candidates
+}
+
+/// Запас, при котором рамки считаются равными.
+///
+/// Меньше этого различия общая мера — шум: обе рамки лежат на краю, и разница
+/// в доли процента ничего не значит. Тогда решает проверка распознаванием.
+const ENSEMBLE_MARGIN: f32 = 0.08;
+
+/// Победитель ансамбля.
+///
+/// Сеть по умолчанию: замер на публичных наборах показал, что рамку сети
+/// угадывают чаще математики (57 % против 37 % в прежнем «авто»), и это не
+/// случайность: на белом столе край листа не виден вовсе, и математика
+/// обводит текстовый блок, а сеть смотрит на страницу целиком.
+///
+/// Математика выигрывает в двух случаях. Первый — её рамка **заметно** лучше
+/// по общей мере: мера одна для обоих движков, и рамка, лежащая на видимом
+/// краю, честнее рамки, выведенной по содержимому. Второй — рамки равны, и
+/// проверка распознаванием нашла внутри больше текста.
+fn choose(
+    candidates: &[Candidate],
+    working: &Working,
+    image: &DynamicImage,
+) -> Option<Candidate> {
+    // Лучший кандидат математики — по её собственной мере: внутри своего
+    // движка решает именно она (см. [`algorithmic_candidates`]).
+    //
+    // Общая мера для белого листа на белом столе занижена намеренно: край
+    // там слаб, и опора на края мала. Своя мера усиленных каналов этот
+    // случай учла.
+    let math = candidates
+        .iter()
+        .filter(|candidate| candidate.source == BoundarySource::Algorithmic)
+        .max_by(|a, b| {
+            a.confidence
+                .partial_cmp(&b.confidence)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    // Лучший кандидат сети — по общей мере: собственная оценка сети
+    // (вероятность «документ в кадре есть») с общей несравнима.
+    let neural = candidates
+        .iter()
+        .filter(|candidate| candidate.source == BoundarySource::Neural)
+        .max_by(|a, b| {
+            a.score
+                .partial_cmp(&b.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+    let Some(math) = math else {
+        return neural.cloned();
+    };
+    let Some(neural) = neural else {
+        // Сети нет: остаётся математика, и её кандидат уже выбран по её же
+        // собственной мере.
+        return Some(math.clone());
+    };
+    // Математика выигрывает, только если её рамка заметно лучше по общей мере
+    // и при этом не обводит тёмный блок: внутри такой рамки темнее, чем
+    // снаружи, — это признак рамки вокруг текста, а не листа.
+    if math.score > neural.score + ENSEMBLE_MARGIN
+        && !wraps_a_dark_block(&math.quad, &working.gray)
+    {
+        return Some(math.clone());
+    }
+    // Рамки близки — решает проверка распознаванием.
+    if math.score + ENSEMBLE_MARGIN >= neural.score {
+        if let Some(winner) = verify_with_ocr(image, &[math, neural]) {
+            return Some(winner);
         }
     }
+    Some(neural.clone())
+}
 
-    // Запасной путь: обводим всё, что отличается от фона по краям.
-    if let Some(quad) = content_bounds(&working) {
-        let scaled = quad.scaled(scale);
-        let ratio = scaled.area() / full_area.max(1.0);
+/// Обводит ли рамка тёмный блок, а не лист.
+///
+/// Внутри такой рамки темнее, чем снаружи: текст на бумаге даёт именно такой
+/// перепад, и выглядит он как настоящий край — пока не посмотришь, что
+/// внутри темнее, а не светлее.
+fn wraps_a_dark_block(quad: &Quad, gray: &GrayImage) -> bool {
+    border_delta(quad, gray).is_some_and(|delta| delta < 0.0)
+}
+
+/// Проверка рамок распознаванием: где внутри больше текста, там и лист.
+///
+/// Работает, только если скачан детектор строк PP-OCR: без него проверить
+/// нечем, и проверка молча пропускается.
+fn verify_with_ocr(image: &DynamicImage, candidates: &[&Candidate]) -> Option<Candidate> {
+    if !crate::ai::enabled() {
+        return None;
+    }
+    let mut best: Option<(usize, Candidate)> = None;
+    for candidate in candidates {
+        let Some(lines) = text_lines_inside(image, &candidate.quad) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(count, _)| lines > *count) {
+            best = Some((lines, (*candidate).clone()));
+        }
+    }
+    best.map(|(_, candidate)| candidate)
+}
+
+/// Сколько строк текста распознаватель видит внутри рамки.
+fn text_lines_inside(image: &DynamicImage, quad: &Quad) -> Option<usize> {
+    let crop = super::geometry::perspective_correct(image, *quad, None).ok()?;
+    crate::ppocr::count_lines(&crop)
+}
+
+/// Собирает ответ по выбранной рамке; при вырожденной — запасной путь.
+fn finish_pick(
+    winner: Option<Candidate>,
+    image: &DynamicImage,
+    working: &Working,
+) -> BoundaryResult {
+    let area = (working.gray.width() * working.gray.height()) as f32;
+    let Some(winner) = winner else {
+        return content_fallback(image, working);
+    };
+    let ratio = winner.quad.area() / area.max(1.0);
+    if ratio < MIN_AREA_RATIO {
+        return content_fallback(image, working);
+    }
+    BoundaryResult {
+        quad: winner.quad.scaled(working.scale),
+        detected: true,
+        area_ratio: ratio,
+        score: winner.confidence,
+        source: winner.source,
+        note: None,
+    }
+}
+
+/// Запасной путь: обводим всё, что отличается от фона по краям.
+fn content_fallback(image: &DynamicImage, working: &Working) -> BoundaryResult {
+    let area = (working.gray.width() * working.gray.height()) as f32;
+    if let Some(quad) = content_bounds(&working.gray) {
+        let ratio = quad.area() / area.max(1.0);
         if ratio >= MIN_AREA_RATIO {
             return BoundaryResult {
-                quad: scaled,
+                quad: quad.scaled(working.scale),
                 detected: true,
                 area_ratio: ratio,
                 // Оценку считаем и здесь, хотя рамка пришла не из отбора.
@@ -211,7 +434,7 @@ pub fn detect_boundaries(image: &DynamicImage) -> BoundaryResult {
                 // сам, — и режим «Умный» должен видеть именно её, а не
                 // круглый ноль: ноль означал бы «не нашли ничего», а мы
                 // нашли, просто не край листа.
-                score: score(&quad, &edges, &working, radius),
+                score: score(&quad, &working.edges, &working.gray, working.radius),
                 source: BoundarySource::ContentFallback,
                 note: Some(
                     "Углы найдены по содержимому, а не по краю листа — проверьте рамку.".into(),
@@ -221,15 +444,13 @@ pub fn detect_boundaries(image: &DynamicImage) -> BoundaryResult {
     }
 
     BoundaryResult {
-        quad: Quad::full_frame(full_width, full_height),
+        quad: Quad::full_frame(image.width(), image.height()),
         detected: false,
         area_ratio: 1.0,
         score: 0.0,
         source: BoundarySource::FullFrame,
         note: Some(
-            "Границы листа определить не удалось. Расположите документ на контрастном \
-             фоне целиком в кадре или поправьте углы вручную."
-                .into(),
+            "Границы листа определить не удалось. Расположите документ на контрастном фоне целиком в кадре или поправьте углы вручную.".into(),
         ),
     }
 }
@@ -248,6 +469,30 @@ const MIN_NEURAL_CONFIDENCE: f32 = 0.5;
 /// — это **только** алгоритмический движок, и вызывать его напрямую значит
 /// молча проигнорировать то, что человек выбрал в настройках.
 pub fn detect(image: &DynamicImage, mode: DetectMode) -> BoundaryResult {
+    detect_with(image, mode, crate::ai::enabled())
+}
+
+/// То же, но с заданным состоянием мастер-выключателя.
+///
+/// Отдельная функция — чтобы правило «ИИ выключен» можно было проверить, не
+/// трогая настройку: тесты идут параллельно, и запрет, оставленный на
+/// чужой тест, сломал бы и его.
+pub fn detect_with(image: &DynamicImage, mode: DetectMode, ai_on: bool) -> BoundaryResult {
+    // Мастер-выключатель ИИ: сеть не запускается вовсе. «Авто» и «только
+    // обычный» дают один и тот же ответ, а «только ИИ» объясняет, почему
+    // рамки не будет, — иначе человек решил бы, что сломался сканер.
+    if !ai_on {
+        return match mode {
+            DetectMode::AiOnly => BoundaryResult {
+                note: Some(
+                    "ИИ выключен в настройках — рамку ищет обычный разбор кадра.".into(),
+                ),
+                ..full_frame_of(image)
+            },
+            DetectMode::Auto | DetectMode::BasicOnly => detect_boundaries(image),
+        };
+    }
+
     match mode {
         DetectMode::BasicOnly => detect_boundaries(image),
 
@@ -262,24 +507,38 @@ pub fn detect(image: &DynamicImage, mode: DetectMode) -> BoundaryResult {
             },
         },
 
-        // Сеть первой, математика — запасной путь.
+        // Ансамбль: математика и сеть спорят за рамку по общей мере.
         //
-        // Прежде было наоборот, и замер на публичных наборах показал, что это
-        // не работает: математика почти никогда не сдаётся — у неё есть
-        // запасной путь по содержимому, — и сеть на снимках с телефона
-        // спрашивали в трёх кадрах из ста сорока шести. «Авто» был верен в
-        // 37 % кадров, одна сеть — в 57 %, при ошибке угла вшестеро меньшей
-        // и времени в тридцать раз короче.
+        // Раньше здесь было «сеть первой, математика — запасной путь», и замер
+        // на публичных наборах тому и учил: «Авто» был верен в 37 % кадров,
+        // одна сеть — в 57 %, при ошибке угла вшестеро меньшей и времени в
+        // тридцать раз короче. Причина не в сети, а в математике: на белом
+        // столе край листа не виден вовсе, и она обводит текстовый блок.
         //
-        // Модели нет или она не справилась — работает математика, вместе с
-        // её припиской: человек должен понимать, что рамку поставили по
-        // содержимому, а не по краю листа. Без модели «авто» поэтому то же,
-        // что «только обычный».
-        DetectMode::Auto => match neural_boundaries(image, AUTO_NEURAL_CONFIDENCE) {
-            Ok(result) => result,
-            Err(_) => detect_boundaries(image),
-        },
+        // Но «сеть всегда» — тоже неправда: там, где край виден, рамку
+        // точнее ставит математика. Поэтому рамки сравниваются **общей**
+        // мерой, одинаковой для обоих движков, а спорные случаи решает
+        // проверка распознаванием: где внутри больше текста, там лист.
+        DetectMode::Auto => ensemble(image),
     }
+}
+
+/// Ансамбль движков: математика и сеть спорят за рамку.
+///
+/// Собираются рамки обоих движков и сравниваются **общей** мерой — насколько
+/// рамка лежит на настоящем краю листа. Собственные оценки движков несравнимы:
+/// у сети это вероятность «документ в кадре есть», у математики — сумма
+/// признаков рамки, и величины разной природы.
+///
+/// Модели нет или человек запретил локальные нейросети — остаётся одна
+/// математика, и «авто» работает как «только обычный».
+fn ensemble(image: &DynamicImage) -> BoundaryResult {
+    let working = working_of(image);
+    let mut candidates = algorithmic_candidates(image, &working);
+    if crate::ai::enabled() {
+        candidates.extend(neural_candidates(image, &working));
+    }
+    finish_pick(choose(&candidates, &working, image), image, &working)
 }
 
 /// Ниже этой уверенности «авто» сети не верит и спрашивает математику.
@@ -456,6 +715,10 @@ fn finish_neural(image: &DynamicImage, found: Quad, confidence: f32) -> Result<B
         bottom_right: snapped(found.bottom_right),
         bottom_left: snapped(found.bottom_left),
     };
+    // Доводка углов нашла пересечения прямых Хафа в углах; теперь подгоняются
+    // сами стороны — по всей длине. У сети ошибка в углах достигает процента
+    // стороны, и подгонка снимает её там, где край виден целиком.
+    let quad = refine_sides(image, quad);
 
     let full_area = (image.width() as f32) * (image.height() as f32);
     let ratio = quad.area() / full_area.max(1.0);
@@ -955,6 +1218,448 @@ fn collect_corners(
     Some(corners)
 }
 
+// ---------------------------------------------------------------------------
+// Подгонка сторон под настоящий край
+// ---------------------------------------------------------------------------
+
+/// Прямая: точка на ней и единичное направление.
+#[derive(Clone, Copy)]
+struct SideLine {
+    point: Point,
+    dir: Point,
+}
+
+impl SideLine {
+    fn through(from: Point, to: Point) -> SideLine {
+        let dx = to.x - from.x;
+        let dy = to.y - from.y;
+        let length = (dx * dx + dy * dy).sqrt().max(1e-6);
+        SideLine {
+            point: from,
+            dir: Point::new(dx / length, dy / length),
+        }
+    }
+}
+
+/// Пересечение двух прямых. None, если они почти параллельны: такое
+/// пересечение уехало бы за пределы кадра, и угол был бы выдумкой.
+fn cross_lines(a: SideLine, b: SideLine) -> Option<Point> {
+    let denominator = a.dir.x * b.dir.y - a.dir.y * b.dir.x;
+    if denominator.abs() < 1e-6 {
+        return None;
+    }
+    let dx = b.point.x - a.point.x;
+    let dy = b.point.y - a.point.y;
+    let t = (dx * b.dir.y - dy * b.dir.x) / denominator;
+    Some(Point::new(a.point.x + a.dir.x * t, a.point.y + a.dir.y * t))
+}
+
+/// Расстояние между точками.
+fn gap(a: Point, b: Point) -> f32 {
+    ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
+}
+
+/// Сколько точек берём вдоль стороны при подгонке.
+///
+/// Точек нужно много: край листа местами пропадает в тени или в складке, и
+/// две-три выпавшие точки не должны портить прямую. Но и не слишком много:
+/// по каждой точке считается перепад яркости, а это работа на весь кадр.
+const REFINE_SAMPLES: usize = 48;
+
+/// Насколько далеко от найденной стороны ищем настоящий край, в пикселях копии.
+///
+/// Запас нужен на неточность исходной рамки: углы сняты по пикселям сетки и
+/// размазаны морфологией, и половина ошибки приходится именно на них.
+const REFINE_BAND: f32 = 6.0;
+
+/// Доля точек, указавших на край, при которой сторона считается найденной.
+///
+/// Половины с запасом: край может пропасть на трети листа (складка, тень), и
+/// по оставшимся точкам прямая всё равно вернётся туда же.
+const REFINE_MIN_SHARE: f32 = 0.5;
+
+/// Минимальный перепад яркости, за который край считается настоящим.
+///
+/// Порог в уровнях яркости на два пикселя. Ниже — это шум матрицы и зерно
+/// бумаги, а не край листа.
+const REFINE_MIN_STRENGTH: f32 = 4.0;
+
+/// Насколько угол может уехать от прежнего, в долях длины стороны.
+const REFINE_MAX_SHIFT: f32 = 0.05;
+
+/// Во сколько раз площадь после подгонки может отличаться от прежней.
+const REFINE_MAX_AREA: f32 = 1.2;
+
+/// Яркость в точке, с округлением до ближайшего пикселя.
+fn luma_at(gray: &GrayImage, x: f32, y: f32) -> Option<f32> {
+    let (width, height) = gray.dimensions();
+    let px = x.round();
+    let py = y.round();
+    if px < 0.0 || py < 0.0 || px >= width as f32 || py >= height as f32 {
+        return None;
+    }
+    Some(gray.get_pixel(px as u32, py as u32).0[0] as f32)
+}
+
+/// Перепад яркости поперёк стороны в точке смещения offset.
+///
+/// Разность берётся по обе стороны от точки, а не по одной: одиночный отсчёт
+/// за шум бумаги цепляется, а центральная разность — нет.
+fn step_at(gray: &GrayImage, base: Point, normal: Point, offset: f32) -> Option<f32> {
+    let ahead = luma_at(
+        gray,
+        base.x + normal.x * (offset + 1.0),
+        base.y + normal.y * (offset + 1.0),
+    )?;
+    let behind = luma_at(
+        gray,
+        base.x + normal.x * (offset - 1.0),
+        base.y + normal.y * (offset - 1.0),
+    )?;
+    Some(ahead - behind)
+}
+
+/// Перепады яркости поперёк стороны в полосе поиска края.
+///
+/// Индекс в векторе соответствует смещению от `-REFINE_BAND` до `+REFINE_BAND`.
+fn step_profile(gray: &GrayImage, base: Point, normal: Point) -> Vec<f32> {
+    let count = (2.0 * REFINE_BAND) as usize + 1;
+    (0..count)
+        .map(|index| {
+            let offset = index as f32 - REFINE_BAND;
+            step_at(gray, base, normal, offset).unwrap_or(0.0)
+        })
+        .collect()
+}
+
+/// Самое крутое изменение яркости заданного знака в полосе поиска края.
+///
+/// Знак задан отдельно, и в этом весь смысл: на настоящем краю листа переход
+/// идёт одинаково по всей стороне, а у строчки текста рядом с краем — в другую
+/// сторону. Поэтому подгонка по знаку не примет за край листа ни одну
+/// строчку, ни один подчёркивание и ни одну тень поперёк листа.
+///
+/// Положение пика уточняется параболой по трём соседям: на копии в 800
+/// пикселей один пиксель — это уже несколько пикселей оригинала, а ошибка в
+/// четверть пикселя остаётся вчетверо меньше.
+fn strongest_of_sign(profile: &[f32], sign: f32) -> Option<(f32, f32)> {
+    let mut best: Option<(usize, f32)> = None;
+    for (index, value) in profile.iter().enumerate() {
+        if value.signum() != sign {
+            continue;
+        }
+        if best.is_none_or(|(_, power)| value.abs() > power.abs()) {
+            best = Some((index, *value));
+        }
+    }
+    let (index, value) = best?;
+    let power = value.abs();
+    let offset = index as f32 - REFINE_BAND;
+
+    // Положение пика между отсчётами: парабола по трём точкам.
+    let left = index
+        .checked_sub(1)
+        .and_then(|near| profile.get(near))
+        .map(|value| value.abs())
+        .unwrap_or(power);
+    let right = profile.get(index + 1).map(|value| value.abs()).unwrap_or(power);
+    let curvature = left - 2.0 * power + right;
+    let shift = if curvature.abs() > 1e-6 {
+        0.5 * (left - right) / curvature
+    } else {
+        0.0
+    };
+    Some((
+        (offset + shift.clamp(-0.5, 0.5)).clamp(-REFINE_BAND, REFINE_BAND),
+        power,
+    ))
+}
+
+/// Медиана значений.
+fn median(values: &[f32]) -> f32 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let middle = sorted.len() / 2;
+    if sorted.len() % 2 == 0 {
+        (sorted[middle - 1] + sorted[middle]) / 2.0
+    } else {
+        sorted[middle]
+    }
+}
+
+/// Прямая по точкам: смещение как функция расстояния вдоль стороны.
+///
+/// Возвращает коэффициенты «смещение = a + b × расстояние».
+fn least_squares(index: &[usize], along: &[f32], across: &[f32]) -> Option<(f32, f32)> {
+    let count = index.len() as f32;
+    if count < 3.0 {
+        return None;
+    }
+    let mut sum_along = 0.0;
+    let mut sum_across = 0.0;
+    for &i in index {
+        sum_along += along[i];
+        sum_across += across[i];
+    }
+    let mean_along = sum_along / count;
+    let mean_across = sum_across / count;
+    let mut numerator = 0.0;
+    let mut denominator = 0.0;
+    for &i in index {
+        let shift = along[i] - mean_along;
+        numerator += shift * (across[i] - mean_across);
+        denominator += shift * shift;
+    }
+    if denominator.abs() < 1e-6 {
+        return None;
+    }
+    let slope = numerator / denominator;
+    Some((mean_across - slope * mean_along, slope))
+}
+
+/// Прямая по точкам с отбрасыванием выбросов.
+///
+/// Выбросы — это точки, попавшие не на край, а на строчку текста рядом с ним.
+/// Отбрасываются они по отклонению от прямой: сначала строится приближение,
+/// потом выбросы выкидываются, и прямая строится заново.
+fn robust_line(along: &[f32], across: &[f32]) -> Option<(f32, f32)> {
+    let mut keep: Vec<usize> = (0..along.len()).collect();
+    let mut fit = (0.0, 0.0);
+    for _ in 0..3 {
+        fit = least_squares(&keep, along, across)?;
+        let (a, b) = fit;
+        let residuals: Vec<f32> = keep
+            .iter()
+            .map(|&i| (across[i] - (a + b * along[i])).abs())
+            .collect();
+        let limit = (median(&residuals) * 2.5).max(1.0);
+        let next: Vec<usize> = keep
+            .iter()
+            .copied()
+            .zip(residuals)
+            .filter(|(_, residual)| *residual <= limit)
+            .map(|(i, _)| i)
+            .collect();
+        if next.len() < 8 {
+            break;
+        }
+        let stable = next.len() == keep.len();
+        keep = next;
+        if stable {
+            break;
+        }
+    }
+    Some(fit)
+}
+
+/// Подгоняет одну сторону листа под настоящий край.
+///
+/// Возвращает None, если край не нашёлся или нашёлся ненадёжно: тогда
+/// сторона остаётся прежней, и подгонка идёт по остальным.
+fn fit_side(gray: &GrayImage, from: Point, to: Point) -> Option<SideLine> {
+    let dx = to.x - from.x;
+    let dy = to.y - from.y;
+    let length = (dx * dx + dy * dy).sqrt();
+    if length < 16.0 {
+        return None;
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    // Нормаль наружу: обход углов идёт по часовой стрелке (y вниз), и
+    // поворот направления вправо даёт именно внешнюю сторону листа.
+    let normal = Point::new(uy, -ux);
+
+    // Отступ от углов: у самого угла сходятся две стороны, и их края
+    // перемешиваются — точка оттуда уводила бы прямую в сторону.
+    let margin = length * 0.12;
+    let span = length - 2.0 * margin;
+    if span <= 8.0 {
+        return None;
+    }
+
+    // Профили снимаем один раз, а знак перепада определяем по ним же.
+    let mut bases: Vec<Point> = Vec::new();
+    let mut along: Vec<f32> = Vec::new();
+    let mut profiles: Vec<Vec<f32>> = Vec::new();
+
+    for step in 0..REFINE_SAMPLES {
+        let distance = margin + span * (step as f32 + 0.5) / REFINE_SAMPLES as f32;
+        let base = Point::new(from.x + ux * distance, from.y + uy * distance);
+        bases.push(base);
+        along.push(distance);
+        profiles.push(step_profile(gray, base, normal));
+    }
+
+    // Знак перепада по всей стороне одинаков: на краю листа бумага с одной
+    // стороны и фон с другой. Определяем его медианой силы перепада в ту и
+    // другую сторону — медиана переживает отдельные выбросы, сумма нет.
+    let brighter: Vec<f32> = profiles
+        .iter()
+        .map(|profile| strongest_of_sign(profile, 1.0).map(|(_, power)| power).unwrap_or(0.0))
+        .collect();
+    let darker: Vec<f32> = profiles
+        .iter()
+        .map(|profile| strongest_of_sign(profile, -1.0).map(|(_, power)| power).unwrap_or(0.0))
+        .collect();
+    let sign = if median(&brighter) >= median(&darker) {
+        1.0
+    } else {
+        -1.0
+    };
+
+    let needed = (REFINE_SAMPLES as f32 * REFINE_MIN_SHARE).ceil() as usize;
+    let mut across: Vec<f32> = Vec::new();
+    let mut strength: Vec<f32> = Vec::new();
+    // Какой отсчёт вдоль стороны соответствует каждой точке.
+    //
+    // Точки собираются из профилей, а в профиле не всякий отсчёт дал пик:
+    // без этой связи индексы в `along` и `bases` разошлись бы с индексами
+    // в `across`, и прямая строилась бы не по тем точкам, что отобраны.
+    let mut sample_of: Vec<usize> = Vec::new();
+    for (index, profile) in profiles.iter().enumerate() {
+        let Some((offset, power)) = strongest_of_sign(profile, sign) else {
+            continue;
+        };
+        if power < REFINE_MIN_STRENGTH {
+            continue;
+        }
+        across.push(offset);
+        strength.push(power);
+        sample_of.push(index);
+    }
+    if across.len() < needed {
+        return None;
+    }
+
+    // Слабые точки выкидываем: они не про край, а про шум.
+    let floor = (median(&strength) * 0.35).max(REFINE_MIN_STRENGTH);
+    let strong: Vec<usize> = (0..strength.len())
+        .filter(|&i| strength[i] >= floor)
+        .collect();
+    if strong.len() < needed {
+        return None;
+    }
+
+    // Прямая строится по тем же точкам, что и отобраны, — значит, и
+    // расстояния вдоль стороны у них свои, не общие.
+    let kept_along: Vec<f32> = sample_of.iter().map(|&i| along[i]).collect();
+    let (a, b) = robust_line(&kept_along, &across)?;
+
+    // Подгонка обязана улучшить: если на прежней стороне край был не хуже,
+    // то настоящего края мы не нашли, а просто сдвинули прямую.
+    let mut refined_power = 0.0;
+    let mut original_power = 0.0;
+    for &i in &strong {
+        let fitted = a + b * kept_along[i];
+        if fitted.abs() > REFINE_BAND {
+            return None;
+        }
+        let base = bases[sample_of[i]];
+        if let Some(power) = step_at(gray, base, normal, fitted) {
+            refined_power += power.abs();
+        }
+        if let Some(power) = step_at(gray, base, normal, 0.0) {
+            original_power += power.abs();
+        }
+    }
+    if refined_power < original_power * 0.95 {
+        return None;
+    }
+
+    // Прямая: точка на расстоянии нуль и направление вдоль стороны с учётом
+    // наклона, найденного при подгонке.
+    let dir = Point::new(ux + b * normal.x, uy + b * normal.y);
+    let length = (dir.x * dir.x + dir.y * dir.y).sqrt().max(1e-6);
+    Some(SideLine {
+        point: Point::new(from.x + normal.x * a, from.y + normal.y * a),
+        dir: Point::new(dir.x / length, dir.y / length),
+    })
+}
+
+/// Подгоняет стороны четырёхугольника под настоящий край листа.
+///
+/// Углы, снятые с контура, стоят на пикселях сетки и размазаны морфологией:
+/// половина ошибки обрезки приходится именно на них. Прямая, проведённая по
+/// самому краю, ошибку снимает, а углы пересчитываются как пересечения
+/// соседних прямых — так рамка остаётся согласованной.
+///
+/// Возвращает прежний четырёхугольник, если подгонка вышла неправдоподобной:
+/// невыпуклый результат, изменившаяся площадь или уехавший далеко угол.
+fn refine_in(gray: &GrayImage, quad: &Quad) -> Quad {
+    let corners = quad.corners();
+    let mut sides: [Option<SideLine>; 4] = [None, None, None, None];
+    for index in 0..4 {
+        sides[index] = fit_side(gray, corners[index], corners[(index + 1) % 4]);
+    }
+
+    let fitted = sides.iter().filter(|side| side.is_some()).count();
+    if fitted < 2 {
+        return *quad;
+    }
+
+    let mut points = [Point::new(0.0, 0.0); 4];
+    for index in 0..4 {
+        let before = sides[(index + 3) % 4];
+        let after = sides[index];
+        let before = match before {
+            Some(line) => line,
+            None => SideLine::through(corners[(index + 3) % 4], corners[index]),
+        };
+        let after = match after {
+            Some(line) => line,
+            None => SideLine::through(corners[index], corners[(index + 1) % 4]),
+        };
+        let Some(corner) = cross_lines(before, after) else {
+            return *quad;
+        };
+        points[index] = corner;
+    }
+
+    let candidate = Quad {
+        top_left: points[0],
+        top_right: points[1],
+        bottom_right: points[2],
+        bottom_left: points[3],
+    };
+    if !candidate.is_convex() {
+        return *quad;
+    }
+
+    // Площадь после подгонки меняется на проценты, а не на десятки процентов:
+    // больше — значит, подогнали не ту сторону.
+    let area = quad.area().max(1.0);
+    let ratio = candidate.area() / area;
+    if ratio > REFINE_MAX_AREA || ratio < 1.0 / REFINE_MAX_AREA {
+        return *quad;
+    }
+
+    // И угол не должен уехать: подгонка двигает край на пиксели, а не на
+    // десятки процентов стороны.
+    for index in 0..4 {
+        let side = gap(corners[index], corners[(index + 1) % 4]);
+        if gap(points[index], corners[index]) > REFINE_MAX_SHIFT * side {
+            return *quad;
+        }
+    }
+
+    candidate
+}
+
+/// Подгоняет стороны листа по настоящему краю на снимке.
+///
+/// Публичная обёртка над [`refine_in`]: сама готовит уменьшенную копию и
+/// пересчитывает углы обратно в координаты исходника.
+pub fn refine_sides(image: &DynamicImage, quad: Quad) -> Quad {
+    let gray = downscale_gray(&image.to_luma8(), WORKING_SIZE);
+    let factor = gray.width() as f32 / image.width().max(1) as f32;
+    if factor <= 0.0 {
+        return quad;
+    }
+    let refined = refine_in(&gray, &quad.scaled(factor));
+    refined.scaled(1.0 / factor)
+}
 // ---------------------------------------------------------------------------
 // Оценка кандидатов
 // ---------------------------------------------------------------------------
@@ -1684,6 +2389,16 @@ pub struct QualityReport {
     pub brightness: f32,
     pub is_blurry: bool,
     pub is_too_dark: bool,
+    /// Разброс яркости по странице: насколько она вообще не пустая.
+    pub contrast: f32,
+    /// Доля выбитых в белое мест: блик от вспышки или лампы.
+    pub glare: f32,
+    /// Строк текста, найденных на странице.
+    pub text_lines: usize,
+    /// Есть ли на странице что читать.
+    pub has_text: bool,
+    /// Блики есть — часть текста могла выгореть.
+    pub is_glare: bool,
     pub warnings: Vec<String>,
 }
 
@@ -1692,6 +2407,7 @@ pub fn assess_quality(image: &DynamicImage) -> QualityReport {
     let (width, height) = gray.dimensions();
 
     let mut sum = 0.0f64;
+    let mut squares = 0.0f64;
     let mut laplacian = Vec::with_capacity((width * height) as usize);
 
     for y in 1..height.saturating_sub(1) {
@@ -1706,10 +2422,19 @@ pub fn assess_quality(image: &DynamicImage) -> QualityReport {
         }
     }
     for pixel in gray.pixels() {
-        sum += pixel.0[0] as f64;
+        let value = pixel.0[0] as f64;
+        sum += value;
+        squares += value * value;
     }
 
     let brightness = (sum / (width * height).max(1) as f64) as f32;
+    // Разброс яркости: у пустой страницы он около нуля, у страницы с текстом —
+    // десятки. Это и есть ответ на вопрос «есть ли тут что читать», не требующий
+    // ни модели, ни распознавания.
+    let mean = sum / (width * height).max(1) as f64;
+    let contrast = (squares / (width * height).max(1) as f64 - mean * mean)
+        .max(0.0)
+        .sqrt() as f32;
     let sharpness = if laplacian.is_empty() {
         0.0
     } else {
@@ -1720,6 +2445,26 @@ pub fn assess_quality(image: &DynamicImage) -> QualityReport {
     // Порог подобран по практике: ниже сотни текст на снимке уже плывёт.
     let is_blurry = sharpness < 100.0;
     let is_too_dark = brightness < 60.0;
+
+    // Выбитые в белое места: пиксель потерял оттенок, каналы упёрлись в
+    // предел. Обычная белая бумага снимается в 240…250, и в выбитые места
+    // попадает только настоящий блик от вспышки или лампы.
+    let rgb = image.to_rgb8();
+    let blown = rgb
+        .pixels()
+        .filter(|pixel| {
+            let luma = (pixel.0[0] as u32 + pixel.0[1] as u32 + pixel.0[2] as u32) / 3;
+            luma >= 254
+        })
+        .count();
+    let glare = blown as f32 / (rgb.width() * rgb.height()).max(1) as f32;
+    let is_glare = glare > 0.02;
+
+    // Строки текста: считаются по чернильным полосам, без моделей и без
+    // распознавания — их достаточно, чтобы понять, есть ли на странице что
+    // читать.
+    let text_lines = super::dewarp::count_text_lines(&gray);
+    let has_text = text_lines > 0;
 
     let mut warnings = Vec::new();
     if is_blurry {
@@ -1735,12 +2480,28 @@ pub fn assess_quality(image: &DynamicImage) -> QualityReport {
     if brightness > 235.0 {
         warnings.push("Снимок пересвечен: часть текста может быть потеряна.".into());
     }
+    if is_glare {
+        warnings.push(
+            "На снимке есть блики — текст под ними мог выгореть. Поверните лист и снимите заново."
+                .into(),
+        );
+    }
+    if !has_text {
+        warnings.push(
+            "Текста на снимке не найдено — проверьте, что в кадр попал весь лист.".into(),
+        );
+    }
 
     QualityReport {
         sharpness,
         brightness,
         is_blurry,
         is_too_dark,
+        contrast,
+        glare,
+        text_lines,
+        has_text,
+        is_glare,
         warnings,
     }
 }
@@ -2119,6 +2880,34 @@ mod tests {
         assert_eq!(result.note, direct.note);
     }
 
+    /// При выключенном ИИ «Умный» режим — это ровно математика.
+    ///
+    /// Сеть при этом не запускается вовсе: ответ совпадает с «только
+    /// обычный» до последнего пикселя, а не «похож».
+    #[test]
+    fn with_ai_off_the_auto_mode_is_the_algorithmic_engine() {
+        let image = a_contrasting_sheet();
+        let auto = detect_with(&image, DetectMode::Auto, false);
+        let basic = detect_with(&image, DetectMode::BasicOnly, false);
+        let direct = detect_boundaries(&image);
+        assert_eq!(auto.source, direct.source);
+        assert_eq!(auto.quad, direct.quad);
+        assert_eq!(auto.note, direct.note);
+        assert_eq!(auto.source, basic.source);
+        assert_eq!(auto.quad, basic.quad);
+    }
+
+    /// «Только ИИ» при выключенном ИИ объясняет, почему рамки не будет:
+    /// молчаливый откат выглядел бы как поломка сканера.
+    #[test]
+    fn with_ai_off_the_ai_only_mode_explains_itself() {
+        let result = detect_with(&a_contrasting_sheet(), DetectMode::AiOnly, false);
+        assert!(!result.detected);
+        assert_eq!(result.source, BoundarySource::FullFrame);
+        let note = result.note.expect("отказ обязан быть объяснён");
+        assert!(note.contains("ИИ выключен"), "невнятное объяснение: {note}");
+    }
+
     /// «Только ИИ» без модели обязан сказать об этом, а не подсунуть рамку
     /// во весь кадр молча.
     ///
@@ -2166,4 +2955,98 @@ mod tests {
         assert!(edge_radius(1.0) >= 2, "окно не может быть нулевым");
         assert!(edge_radius(5.0) >= 2, "окно не может быть нулевым");
     }
+
+    /// Подгонка обязана притянуть сторону к настоящему краю листа.
+    ///
+    /// Раньше углы снимались с контура, и стояли они там, где контур повернул,
+    /// — то есть с точностью до пикселя сетки. На уменьшенной копии в 800
+    /// пикселей это до нескольких пикселей оригинала, а обрезка по такому углу
+    /// срезает край листа.
+    #[test]
+    fn the_refinement_pulls_the_side_onto_the_real_edge() {
+        let mut canvas = RgbImage::from_pixel(600, 800, image::Rgb([25u8, 25, 30]));
+        for y in 80..720 {
+            for x in 60..540 {
+                canvas.put_pixel(x, y, image::Rgb([245u8, 245, 240]));
+            }
+        }
+        let gray = image::imageops::grayscale(&canvas);
+
+        // Рамка намеренно сдвинута внутрь листа на шесть пикселей.
+        let shifted = Quad {
+            top_left: Point::new(66.0, 86.0),
+            top_right: Point::new(534.0, 86.0),
+            bottom_right: Point::new(534.0, 714.0),
+            bottom_left: Point::new(66.0, 714.0),
+        };
+        let refined = refine_in(&gray, &shifted);
+
+        assert!(
+            (refined.top_left.x - 60.0).abs() < 3.0,
+            "левая сторона не притянулась к краю: {refined:?}"
+        );
+        assert!(
+            (refined.top_left.y - 80.0).abs() < 3.0,
+            "верхняя сторона не притянулась к краю: {refined:?}"
+        );
+        assert!(
+            (refined.bottom_right.x - 540.0).abs() < 3.0
+                && (refined.bottom_right.y - 720.0).abs() < 3.0,
+            "нижняя правая сторона не притянулась к краю: {refined:?}"
+        );
+    }
+
+    /// Подгонка не должна ничьи углы уводить дальше прежних.
+    ///
+    /// На пустом месте подгонять нечего: края нет, и подгонка обязана вернуть
+    /// прежнюю рамку, а не выдумать новую.
+    #[test]
+    fn the_refinement_leaves_a_frame_without_an_edge_alone() {
+        let gray = GrayImage::from_pixel(400, 400, image::Luma([128]));
+        let quad = Quad {
+            top_left: Point::new(40.0, 50.0),
+            top_right: Point::new(360.0, 50.0),
+            bottom_right: Point::new(360.0, 350.0),
+            bottom_left: Point::new(40.0, 350.0),
+        };
+        assert_eq!(refine_in(&gray, &quad), quad, "пустое место не имеет края");
+    }
+
+    /// Подгонка не должна хватать за строчки текста рядом с краем.
+    ///
+    /// Знак перепада на краю листа по всей стороне один, а у строчки — другой:
+    /// текст темнее бумаги, и переход в него идёт в ту же сторону, что и
+    /// переход с бумаги на фон, — но он внутри листа, а не на его краю.
+    /// Поэтому подгонка ищет край по знаку перехода и по всей длине стороны
+    /// сразу: строчка займёт несколько точек, а не всю сторону.
+    #[test]
+    fn the_refinement_does_not_grab_a_text_line() {
+        let mut canvas = RgbImage::from_pixel(600, 800, image::Rgb([25u8, 25, 30]));
+        for y in 80..720 {
+            for x in 60..540 {
+                canvas.put_pixel(x, y, image::Rgb([245u8, 245, 240]));
+            }
+        }
+        // Тёмная полоса в десяти пикселях от левого края — будто строка.
+        for y in 100..700 {
+            for x in 70..74 {
+                canvas.put_pixel(x, y, image::Rgb([40u8, 40, 40]));
+            }
+        }
+        let gray = image::imageops::grayscale(&canvas);
+
+        let shifted = Quad {
+            top_left: Point::new(66.0, 86.0),
+            top_right: Point::new(534.0, 86.0),
+            bottom_right: Point::new(534.0, 714.0),
+            bottom_left: Point::new(66.0, 714.0),
+        };
+        let refined = refine_in(&gray, &shifted);
+
+        assert!(
+            (refined.top_left.x - 60.0).abs() < 3.0,
+            "подгонка взяла строчку вместо края: {refined:?}"
+        );
+    }
+
 }

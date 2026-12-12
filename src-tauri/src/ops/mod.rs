@@ -21,6 +21,7 @@ pub mod explorer;
 pub mod fontkeep;
 pub mod fontsubset;
 pub mod forms;
+pub mod forecast;
 pub mod glossary;
 pub mod info;
 pub mod jpegsource;
@@ -121,7 +122,7 @@ impl OpOutcome {
 /// Пишет документ движка PDFium через временный файл.
 ///
 /// Правило «файл пользователя пишется через временный, а не поверх»
-/// держится здесь в одном месте: `save_to_file` движка
+/// («грабли», §177) держится здесь в одном месте: `save_to_file` движка
 /// обрезает цель сразу, и сбой на середине записи оставил бы человека с
 /// обрезанным документом вместо прежнего.
 pub fn save_pdfium(

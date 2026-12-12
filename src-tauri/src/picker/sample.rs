@@ -89,9 +89,10 @@ impl Rgb {
 
 /// Размер пробы: сколько пикселей усреднять вокруг курсора.
 ///
-/// Размер выбирает колесо мыши. Один пиксель — точный цвет векторной
-/// картинки и интерфейса; квадрат — для отсканированных листов, где один
-/// пиксель ничего не значит: там цвет «прыгает» на шуме скана.
+/// Размер выбирает цифра: «1», «3» или «5». Один пиксель — точный
+/// цвет векторной картинки и интерфейса; квадрат — для отсканированных
+/// листов, где один пиксель ничего не значит: там цвет «прыгает» на шуме
+/// скана.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Probe {
     /// Один пиксель под курсором.
@@ -109,20 +110,6 @@ impl Probe {
             Probe::Single => 0,
             Probe::Box3 => 1,
             Probe::Box5 => 2,
-        }
-    }
-
-    /// Крупнее или мельче. Колесо вверх — мельче: так точность набирается
-    /// «в сторону» своего исходного положения.
-    pub fn step(self, up: bool) -> Probe {
-        match (self, up) {
-            // Мельче единичного пикселя некуда, и крупнее квадрата 5×5 — тоже.
-            (Probe::Single, true) => Probe::Single,
-            (Probe::Single, false) => Probe::Box3,
-            (Probe::Box3, true) => Probe::Single,
-            (Probe::Box3, false) => Probe::Box5,
-            (Probe::Box5, true) => Probe::Box3,
-            (Probe::Box5, false) => Probe::Box5,
         }
     }
 
@@ -408,15 +395,14 @@ mod tests {
     }
 
     #[test]
-    fn the_probe_grows_and_shrinks() {
+    fn the_probe_has_a_size_and_a_label() {
         assert_eq!(Probe::Single.radius(), 0);
         assert_eq!(Probe::Box3.radius(), 1);
         assert_eq!(Probe::Box5.radius(), 2);
-        // Колесо вверх делает пробу мельче, вниз — крупнее.
-        assert_eq!(Probe::Box3.step(true), Probe::Single);
-        assert_eq!(Probe::Box3.step(false), Probe::Box5);
-        assert_eq!(Probe::Single.step(false), Probe::Box3);
-        assert_eq!(Probe::Box5.step(true), Probe::Box3);
+        // Подпись в лупе совпадает с цифрой, которой пробу выбирают.
+        assert_eq!(Probe::Single.label(), "1×1");
+        assert_eq!(Probe::Box3.label(), "3×3");
+        assert_eq!(Probe::Box5.label(), "5×5");
     }
 
     #[test]

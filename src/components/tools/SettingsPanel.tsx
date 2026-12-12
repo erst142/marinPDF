@@ -1239,11 +1239,26 @@ function ScanSection() {
           hint={t("settings.scan.autoRotate.hint")}
         />
 
+        <Switch
+          checked={settings.scan.illumination}
+          onChange={(illumination) => settings.setScan({ illumination })}
+          label={t("settings.scan.illumination.label")}
+          hint={t("settings.scan.illumination.hint")}
+        />
+
+        <Switch
+          checked={settings.scan.dewarp}
+          onChange={(dewarp) => settings.setScan({ dewarp })}
+          label={t("settings.scan.dewarp.label")}
+          hint={t("settings.scan.dewarp.hint")}
+        />
+
         <Field label={t("settings.scan.filter.label")} hint={t("settings.scan.filter.hint")}>
           <Segmented
             value={settings.scan.filter}
             onChange={(filter) => settings.setScan({ filter })}
             options={[
+              { value: 'auto', label: t("settings.scan.filter.option.auto") },
               { value: 'original', label: t("settings.viewer.fit.option.none") },
               { value: 'magic-color', label: t("settings.scan.filter.option.magicColor") },
               { value: 'black-and-white', label: t("settings.monochrome") },
@@ -1340,6 +1355,31 @@ function TranslateSection({ onOpenModels }: { onOpenModels: () => void }) {
 
   return (
     <div className="space-y-5">
+      {/* Нейросети — отдельным разделом и первым: мастер-выключатель должен
+          быть виден раньше, чем переводчик, которым он управляет. */}
+      <Section title={t("settings.ai.section")}>
+        <Field label={t("settings.ai.usage.label")} hint={t("settings.ai.usage.hint")}>
+          <Segmented
+            value={settings.ai.usage}
+            onChange={(usage) => settings.setAi({ usage })}
+            options={[
+              { value: 'auto', label: t("settings.ai.usage.option.auto") },
+              { value: 'never', label: t("settings.ai.usage.option.never") },
+            ]}
+          />
+        </Field>
+        <Field label={t("settings.ai.provider.label")} hint={t("settings.ai.provider.hint")}>
+          <Select
+            value={settings.ai.executionProvider}
+            onChange={(executionProvider) => settings.setAi({ executionProvider })}
+            options={[
+              { value: 'auto', label: t("settings.ai.provider.option.auto") },
+              { value: 'cpu', label: t("settings.ai.provider.option.cpu") },
+              { value: 'direct-ml', label: t("settings.ai.provider.option.directMl") },
+            ]}
+          />
+        </Field>
+      </Section>
       <Section title={t("settings.translate.section")}>
         <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-base p-3">
           <p className="text-[11px] leading-snug text-secondary">

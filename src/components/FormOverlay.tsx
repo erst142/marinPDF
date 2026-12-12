@@ -131,6 +131,15 @@ function FieldControl({
    * браузер по умолчанию прошёл бы по всем кнопкам подряд.
    */
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    // Ctrl+Z в поле отменяет набор, а не правку документа.
+    const ctrl = event.ctrlKey || event.metaKey;
+    if (ctrl && !event.altKey && (event.code === 'KeyZ' || event.code === 'KeyY')) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.code === 'KeyY' || event.shiftKey) forms.redoValue(field.id);
+      else forms.undoValue(field.id);
+      return;
+    }
     if (event.key !== 'Tab') return;
     const next = forms.tabTarget(field.id, event.shiftKey);
     if (!next) return;
