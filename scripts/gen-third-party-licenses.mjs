@@ -337,7 +337,10 @@ if (process.argv.includes('--strict')) {
   const inventoryPath = join(outDir, 'THIRD_PARTY_LICENSES.md');
   if (!existsSync(inventoryPath)) {
     problems.push('нет файла licenses/THIRD_PARTY_LICENSES.md');
-  } else if (readFileSync(inventoryPath, 'utf8') !== md) {
+  // Сравнение без учёта переводов строк: git с autocrlf=true выдаёт
+  // файл с CRLF, а генератор пишет LF, и байт-в-байт свежая
+  // выкатка давала ложный «инвентарь устарел».
+  } else if (readFileSync(inventoryPath, 'utf8').replace(/\r\n/g, '\n') !== md.replace(/\r\n/g, '\n')) {
     problems.push('инвентарь устарел: запустите node scripts/gen-third-party-licenses.mjs');
   }
   if (problems.length) {
