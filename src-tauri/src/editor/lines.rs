@@ -89,6 +89,9 @@ use crate::textfont::{FontFamily, TextFont};
 /// пробел между словами даже в растянутой строке редко шире половины кегля.
 const COLUMN_GAP: f32 = 0.8;
 
+/// Допуск, с которым слово считается примыкающим к границе ячейки.
+const CELL_BORDER: f32 = 1.5;
+
 /// И во столько раз шире остальных промежутков строки: у строки, выключенной
 /// по формату, промежутки растут все разом, а колонку выдаёт один.
 const COLUMN_RATIO: f32 = 2.5;
@@ -295,6 +298,11 @@ struct Analysis<'a> {
     rotation: i64,
     /// Границы колонки каждой строки в пространстве страницы PDF.
     columns: Vec<(f32, f32)>,
+    /// Ячейки таблиц, нарисованных линиями, — в системе строки.
+    cells: Vec<FrameRegion>,
+    /// Заливки страницы: по ним и регионы, и линейки таблиц. Разбор потока
+    /// содержимого дорогой, и считать его дважды на страницу незачем.
+    fills: Vec<regions::Fill>,
 }
 
 fn is_blank(show: &Show) -> bool {
@@ -485,6 +493,7 @@ fn build_lines(
     shows: &[Show],
     chain: &[usize],
     row_of: &mut Vec<usize>,
+    borders: &[(f32, Rect)],
 ) -> Vec<Line> {
     let mut lines = Vec::new();
     for (row, text_line) in text_lines.iter().enumerate() {
@@ -523,7 +532,10 @@ fn build_lines(
                 others.sort_by(f32::total_cmp);
                 let usual = others.get(others.len() / 2).copied().unwrap_or(size * SPACE);
                 let apart = chain[sources[*previous.last().unwrap()].0] != chain[sources[members[0]].0];
-                apart && gap > size * COLUMN_GAP && gap > usual * COLUMN_RATIO
+                // Граница ячейки таблицы режет строку слоя: слова разных ячеек
+                // стоят рядом, и без разреза они попали бы в одну рамку.
+                let across = across_a_cell(&last.rect, &word.rect, borders);
+                (apart && gap > size * COLUMN_GAP && gap > usual * COLUMN_RATIO) || across
             };
             if split {
                 lines.push(make_line(&words[start..n], direction, glyphs, sources, shows));
@@ -651,6 +663,68 @@ fn column_bounds(
         .collect()
 }
 
+/// Таблицы страницы, нарисованные линиями: ячейки и границы для разреза строк.
+struct RuledTables {
+    /// Ячейки в системе строки — рамки редактора.
+    cells: Vec<FrameRegion>,
+    /// Вертикальные границы сетки: координата в пространстве страницы и
+    /// габарит таблицы, которой граница принадлежит.
+    borders: Vec<(f32, Rect)>,
+}
+
+/// Таблицы, нарисованные линиями.
+///
+/// У таблицы Word заливок нет: границы нарисованы узкими прямоугольниками,
+/// и в списке регионов они отбрасываются как линейки. Без ячеек строки
+/// таблицы склеивались в общие абзацы, а рамка шла по первой строке ячейки.
+fn ruled_tables(
+    fills: &[regions::Fill],
+    upright: Direction,
+    words: &[Rect],
+) -> RuledTables {
+    let (verticals, horizontals) = regions::fill_rulings(fills);
+    if verticals.len() < 3 || horizontals.len() < 3 {
+        return RuledTables {
+            cells: Vec::new(),
+            borders: Vec::new(),
+        };
+    }
+    let found = regions::detect_ruled_grid_cells(&verticals, &horizontals, words);
+    let mut cells = Vec::new();
+    let mut borders = Vec::new();
+    for table in regions::frame_tables(&found) {
+        for cell in &table.cells {
+            cells.push(FrameRegion {
+                rect: upright.to_line_space(cell.rect),
+                padding: [2.0; 4],
+                kind: FrameKind::TableCell,
+            });
+        }
+        // Границы берутся из линий сетки, а не из самих ячеек: пустой ячейки
+        // в списке нет, а вертикаль её края нужна, чтобы разрезать строку.
+        for &x in &verticals {
+            if x >= table.bbox.x0 - 1.0 && x <= table.bbox.x1 + 1.0 {
+                borders.push((x, table.bbox));
+            }
+        }
+    }
+    RuledTables { cells, borders }
+}
+
+/// Проходит ли между словами граница ячейки таблицы.
+///
+/// Строка слоя в таблице идёт через несколько ячеек: слова соседних ячеек
+/// стоят рядом, и без разреза они попали бы в одну рамку. Граница ищется по
+/// вертикали ячейки, а сами слова должны лежать внутри таблицы.
+fn across_a_cell(previous: &Rect, next: &Rect, borders: &[(f32, Rect)]) -> bool {
+    borders.iter().any(|&(x, table)| {
+        x >= previous.x1 - CELL_BORDER
+            && x <= next.x0 + CELL_BORDER
+            && previous.y0 >= table.y0 - CELL_BORDER
+            && next.y1 <= table.y1 + CELL_BORDER
+    })
+}
+
 fn analyse<'a>(doc: &'a Document, page_id: ObjectId, resources: &'a Dictionary) -> AppResult<Analysis<'a>> {
     let page = page_text(doc, page_id, resources)?;
     let shows = &page.scanner.shows;
@@ -658,7 +732,8 @@ fn analyse<'a>(doc: &'a Document, page_id: ObjectId, resources: &'a Dictionary) 
     let chain = chains(shows);
     let (glyphs, sources) = feed(&page, &kinds, &chain);
     let rotation = pdfdoc::page_rotation(doc, page_id);
-    let text_lines = info::lines_by_direction(glyphs.clone(), Direction::upright(rotation));
+    let upright = Direction::upright(rotation);
+    let text_lines = info::lines_by_direction(glyphs.clone(), upright);
     // Колонки страницы — по словам строк, той же разбивкой, что у переводчика.
     let rows: Vec<Vec<columns::Item>> = text_lines
         .iter()
@@ -670,11 +745,33 @@ fn analyse<'a>(doc: &'a Document, page_id: ObjectId, resources: &'a Dictionary) 
         })
         .collect();
     let split = columns::plan(&rows);
+    // Ячейки таблиц, нарисованных линиями: без них строка слоя, идущая через
+    // несколько ячеек, попала бы в одну рамку, а ячейка — в несколько.
+    let words: Vec<Rect> = rows.iter().flatten().map(|item| item.rect).collect();
+    let fills = regions::page_fills(doc, page_id);
+    let ruled = ruled_tables(&fills, upright, &words);
     let mut row_of: Vec<usize> = Vec::new();
-    let lines = build_lines(text_lines, &glyphs, &sources, shows, &chain, &mut row_of);
+    let lines = build_lines(
+        text_lines,
+        &glyphs,
+        &sources,
+        shows,
+        &chain,
+        &mut row_of,
+        &ruled.borders,
+    );
     let columns = column_bounds(&rows, &split, &row_of, &lines);
     let paragraphs = paragraphs(&lines);
-    Ok(Analysis { page, kinds, lines, paragraphs, rotation, columns })
+    Ok(Analysis {
+        page,
+        kinds,
+        lines,
+        paragraphs,
+        rotation,
+        columns,
+        cells: ruled.cells,
+        fills,
+    })
 }
 
 fn degrees(direction: Direction) -> i64 {
@@ -1472,9 +1569,15 @@ fn frame_line(line: &Line, page: &PageText, kinds: &[Kind]) -> FrameLine {
 }
 
 /// Ячейки таблиц и плашки страницы — в системе строки.
-fn frame_regions(doc: &Document, page_id: ObjectId, upright: Direction, lines: &[FrameLine]) -> Vec<FrameRegion> {
+fn frame_regions(
+    fills: &[regions::Fill],
+    page: Rect,
+    upright: Direction,
+    lines: &[FrameLine],
+    cells: &[FrameRegion],
+) -> Vec<FrameRegion> {
     let mut out = Vec::new();
-    for region in regions::page_regions(doc, page_id) {
+    for region in regions::regions_of(fills, page) {
         let (kind, cells) = match region.kind {
             regions::RegionKind::Table => (
                 FrameKind::TableCell,
@@ -1484,25 +1587,48 @@ fn frame_regions(doc: &Document, page_id: ObjectId, upright: Direction, lines: &
         };
         for cell in cells {
             let rect = upright.to_line_space(cell);
-            let text = lines
-                .iter()
-                .filter(|line| {
-                    let (x, y) = ((line.rect.x0 + line.rect.x1) / 2.0, (line.rect.y0 + line.rect.y1) / 2.0);
-                    x >= rect.x0 - 0.5 && x <= rect.x1 + 0.5 && y >= rect.y0 - 0.5 && y <= rect.y1 + 0.5
-                })
-                .map(|line| line.rect)
-                .reduce(union);
-            let mut padding = [2.0f32; 4];
-            if let Some(text) = text {
-                let measured = [text.x0 - rect.x0, rect.x1 - text.x1, rect.y1 - text.y1, text.y0 - rect.y0];
-                for (slot, value) in padding.iter_mut().zip(measured) {
-                    *slot = value.clamp(2.0, 12.0);
-                }
-            }
-            out.push(FrameRegion { rect, padding, kind });
+            out.push(FrameRegion {
+                rect,
+                padding: padding_of(&rect, lines),
+                kind,
+            });
         }
     }
+    // Ячейки таблиц, нарисованных линиями: заливок у них нет, и в списке
+    // регионов их нет тоже.
+    for cell in cells {
+        out.push(FrameRegion {
+            rect: cell.rect,
+            padding: padding_of(&cell.rect, lines),
+            kind: cell.kind,
+        });
+    }
     out
+}
+
+/// Отступ текста от краёв ячейки или плашки — по самому тексту.
+fn padding_of(rect: &Rect, lines: &[FrameLine]) -> [f32; 4] {
+    let text = lines
+        .iter()
+        .filter(|line| {
+            let (x, y) = ((line.rect.x0 + line.rect.x1) / 2.0, (line.rect.y0 + line.rect.y1) / 2.0);
+            x >= rect.x0 - 0.5 && x <= rect.x1 + 0.5 && y >= rect.y0 - 0.5 && y <= rect.y1 + 0.5
+        })
+        .map(|line| line.rect)
+        .reduce(union);
+    let mut padding = [2.0f32; 4];
+    if let Some(text) = text {
+        let measured = [
+            text.x0 - rect.x0,
+            rect.x1 - text.x1,
+            rect.y1 - text.y1,
+            text.y0 - rect.y0,
+        ];
+        for (slot, value) in padding.iter_mut().zip(measured) {
+            *slot = value.clamp(2.0, 12.0);
+        }
+    }
+    padding
 }
 
 /// Разные границы колонок страницы — без повторов, узкие впереди: строка
@@ -1618,7 +1744,13 @@ pub(crate) fn frame_page_with(
         straight.push(built);
     }
 
-    let regions = frame_regions(doc, page_id, upright, &straight);
+    let regions = frame_regions(
+        &analysis.fills,
+        pdfdoc::visible_box(doc, page_id),
+        upright,
+        &straight,
+        &analysis.cells,
+    );
     let columns = distinct_columns(&straight_columns);
     let areas = ai_areas(&space, upright, ai);
     let bound = layout::bind_ai(&straight, &areas);
@@ -2270,5 +2402,32 @@ mod tests {
         assert_eq!(found, 0);
         assert_eq!(replaced, 0);
         assert_eq!(texts(&doc, page), ["Hello"]);
+    }
+
+    /// Таблица, нарисованная линиями: рамка идёт по ячейке.
+    ///
+    /// У таблицы Word заливок нет — границы нарисованы тонкими прямоугольниками,
+    /// и в списке регионов они отбрасываются как линейки. Без них слова соседних
+    /// ячеек оставались одной строкой, а рамка шла по первой строке ячейки.
+    #[test]
+    fn a_table_drawn_with_lines_is_cut_into_cells() {
+        // Сетка: вертикали на 60, 86 и 115, горизонтали на 620, 660 и 700.
+        let page: &[u8] = b"\
+60 620 0.5 80 re f 86 620 0.5 80 re f 115 620 0.5 80 re f \
+60 700 55 0.5 re f 60 660 55 0.5 re f 60 620 55 0.5 re f \
+BT /F1 8 Tf 70 680 Td (One) Tj 1 0 0 1 92 680 Tm (Two) Tj ET \
+BT /F1 8 Tf 70 640 Td (One) Tj 1 0 0 1 92 640 Tm (Two) Tj ET";
+        let (doc, page_id) = document(page);
+        // Строка слоя идёт через две ячейки: без разреза это одна строка.
+        assert_eq!(texts(&doc, page_id).len(), 4, "строки после разреза");
+        let frames = page_frames(&doc, page_id, 1).unwrap();
+        let mut cells: Vec<String> = frames
+            .frames
+            .iter()
+            .filter(|frame| frame.kind == FrameKind::TableCell)
+            .map(|frame| frame.text.clone())
+            .collect();
+        cells.sort();
+        assert_eq!(cells, ["One", "One", "Two", "Two"], "рамки по ячейкам");
     }
 }

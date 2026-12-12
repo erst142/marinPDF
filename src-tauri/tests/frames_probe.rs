@@ -5,6 +5,10 @@
 //! таблицей — лучший проверочный материал.
 //! Запуск:
 //! `cargo test --manifest-path src-tauri\Cargo.toml --test frames_probe -- --nocapture --ignored`
+//!
+//! Переменные окружения:
+//! * `MARINPDF_FRAMES_PDF` — файл;
+//! * `MARINPDF_FRAMES_PAGES` — номера страниц через запятую (по умолчанию 1–4).
 
 use std::path::PathBuf;
 
@@ -26,6 +30,18 @@ fn sample() -> Option<PathBuf> {
     None
 }
 
+/// Страницы: по умолчанию первые четыре.
+fn pages() -> Vec<u32> {
+    std::env::var("MARINPDF_FRAMES_PAGES")
+        .ok()
+        .map(|spec| {
+            spec.split(',')
+                .filter_map(|part| part.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_else(|| vec![1, 2, 3, 4])
+}
+
 #[test]
 #[ignore = "нужен файл с рамками; запускается вручную"]
 fn frames_of_the_real_file() {
@@ -39,7 +55,7 @@ fn frames_of_the_real_file() {
         pages: None,
         password: None,
     };
-    for number in 1..=4u32 {
+    for number in pages() {
         let Ok(frames) = lines::list_frames(&source, number) else {
             println!("страница {number}: не читается");
             continue;
@@ -54,20 +70,18 @@ fn frames_of_the_real_file() {
         println!(
             "страница {number}: рамок {total}, правятся {editable}, ссылаются на исходный шрифт {with_font}"
         );
-        for frame in frames.frames.iter().take(6) {
-            let text: String = frame.text.chars().take(60).collect();
-            let first = frame.spans.first();
+        for frame in frames.frames.iter() {
+            let text: String = frame.text.chars().take(70).collect();
             println!(
-                "  [{}] {} | шрифт «{}» | кегль {:.1} | правка: {} | ресурс: {:?}",
+                "  [{}] {:?} x {:.1}..{:.1} y {:.1}..{:.1} строк {} | правка: {} | «{text}»",
                 frame.id,
-                text,
-                frame.font_family,
-                frame.font_size,
+                frame.kind,
+                frame.bbox.left,
+                frame.bbox.left + frame.bbox.width,
+                frame.bbox.top,
+                frame.bbox.top + frame.bbox.height,
+                frame.lines,
                 frame.editable,
-                first.map(|span| (
-                    span.font_object_id.is_some(),
-                    String::from_utf8_lossy(&span.font_resource_name).to_string()
-                ))
             );
         }
     }

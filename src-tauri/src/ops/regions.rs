@@ -69,6 +69,12 @@ pub struct Region {
 
 /// Сторона тоньше этого — линейка, а не ячейка.
 const RULING: f32 = 2.5;
+/// Длина линейки, с которой она считается границей таблицы.
+const MIN_RULING: f32 = 18.0;
+/// Допуск, с которым близкие линейки схлопываются в одну границу.
+const RULING_TOLERANCE: f32 = 3.0;
+/// Меньше этого числа ячеек сетка таблицей не считается.
+const MIN_GRID_CELLS: usize = 3;
 /// Полоса: широкая и низкая заливка — шапка таблицы или разделитель.
 const BAND_MIN_WIDTH: f32 = 30.0;
 const BAND_MAX_HEIGHT: f32 = 12.0;
@@ -1028,6 +1034,76 @@ pub fn detect_ruled_grid_cells(
             )
     });
     tables
+}
+
+/// Линейки страницы: границы таблиц, нарисованные заливкой.
+///
+/// Word рисует границы таблиц не обводкой, а узкими прямоугольниками: среди
+/// заливок они есть, а в список регионов не идут — там отбрасываются как
+/// линейки. Здесь они собираются обратно: по ним строится сетка ячеек.
+///
+/// Возвращает вертикали и горизонтали, схлопнутые по близости: двойная
+/// линия и обводка ячейки дают по две-три заливки на одну границу.
+pub fn fill_rulings(fills: &[Fill]) -> (Vec<f32>, Vec<f32>) {
+    let (mut verticals, mut horizontals) = (Vec::new(), Vec::new());
+    for fill in fills {
+        let (w, h) = (fill.rect.width(), fill.rect.height());
+        if h <= RULING && w >= MIN_RULING {
+            horizontals.push((fill.rect.y0 + fill.rect.y1) / 2.0);
+        } else if w <= RULING && h >= MIN_RULING {
+            verticals.push((fill.rect.x0 + fill.rect.x1) / 2.0);
+        }
+    }
+    (
+        mean_cluster(verticals, RULING_TOLERANCE),
+        mean_cluster(horizontals, RULING_TOLERANCE),
+    )
+}
+
+/// Схлопывает близкие координаты в одну, средней по ним.
+fn mean_cluster(mut values: Vec<f32>, tolerance: f32) -> Vec<f32> {
+    values.sort_by(f32::total_cmp);
+    let mut out: Vec<f32> = Vec::new();
+    for value in values {
+        match out.last_mut() {
+            Some(last) if (value - *last).abs() <= tolerance => *last = (*last + value) / 2.0,
+            _ => out.push(value),
+        }
+    }
+    out
+}
+
+/// Таблицы, пригодные для рамок редактора.
+///
+/// Детектор по линейкам находит и настоящие таблицы, и мусор: обрывки сетки
+/// от рамок и подчёркиваний. Таблица годится, если в ней есть сетка — не
+/// меньше двух строк и двух столбцов — и не меньше трёх ячеек с текстом.
+/// Трёх, а не четырёх: пустые ячейки таблицы детектор не видит, и угол
+/// таблицы из трёх ячеек — обычное дело.
+///
+/// Таблица, вписанная в другую, — подсетка того же стола: Word рисует
+/// границы ячеек дважды, и сетка распадается на вложенные. Остаётся одна.
+pub fn frame_tables(tables: &[TableRegion]) -> Vec<TableRegion> {
+    let mut kept: Vec<&TableRegion> = tables
+        .iter()
+        .filter(|table| {
+            let rows: HashSet<usize> = table.cells.iter().map(|cell| cell.row).collect();
+            let cols: HashSet<usize> = table.cells.iter().map(|cell| cell.col).collect();
+            table.cells.len() >= MIN_GRID_CELLS && rows.len() >= 2 && cols.len() >= 2
+        })
+        .collect();
+    if let Some(largest) = kept.iter().max_by_key(|table| table.cells.len()).copied() {
+        let bbox = largest.bbox;
+        kept.retain(|table| std::ptr::eq(*table, largest) || !overlaps(table.bbox, bbox));
+    }
+    kept.into_iter().cloned().collect()
+}
+
+/// Пересекаются ли прямоугольники по площади.
+fn overlaps(a: Rect, b: Rect) -> bool {
+    let width = (a.x1.min(b.x1) - a.x0.max(b.x0)).max(0.0);
+    let height = (a.y1.min(b.y1) - a.y0.max(b.y0)).max(0.0);
+    width * height > 0.01
 }
 
 /// Полоса, в которую попадает координата: между соседними линиями.
@@ -2551,5 +2627,69 @@ mod tests {
             .expect("шапка");
         assert_eq!(head.col, 0);
         assert_eq!(head.col_span, 6, "шапка на всю ширину");
+    }
+
+    /// Ячейка сетки для проверок отбора таблиц.
+    fn grid_cell(row: usize, col: usize) -> TableCellBox {
+        TableCellBox {
+            row,
+            col,
+            row_span: 1,
+            col_span: 1,
+            rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        }
+    }
+
+    /// Таблица из указанных ячеек с заданным габаритом.
+    fn grid_table(cells: Vec<TableCellBox>, bbox: Rect) -> TableRegion {
+        TableRegion { bbox, cells }
+    }
+
+    /// Линейка таблицы — тонкая заливка; широкая и высокая остаётся ячейкой.
+    #[test]
+    fn thin_fills_are_rulings() {
+        let fills = vec![
+            fill(60.0, 620.0, 60.5, 700.0),
+            fill(60.0, 700.0, 115.0, 700.5),
+            fill(60.0, 620.0, 115.0, 700.0),
+        ];
+        let (verticals, horizontals) = fill_rulings(&fills);
+        assert_eq!(verticals.len(), 1, "вертикаль: {verticals:?}");
+        assert_eq!(horizontals.len(), 1, "горизонталь: {horizontals:?}");
+    }
+
+    /// Таблица из трёх ячеек — обычный угол сетки: пустые ячейки детектор не
+    /// видит, и искать четыре ячейки нельзя. А полоска из двух ячеек — не
+    /// таблица.
+    #[test]
+    fn a_corner_of_three_cells_is_a_table_but_a_strip_is_not() {
+        let corner = grid_table(
+            vec![grid_cell(0, 0), grid_cell(1, 0), grid_cell(1, 1)],
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+        );
+        let strip = grid_table(
+            vec![grid_cell(0, 0), grid_cell(0, 1)],
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+        );
+        let kept = frame_tables(&[corner, strip]);
+        assert_eq!(kept.len(), 1, "полоска таблицей не считается");
+        assert_eq!(kept[0].cells.len(), 3);
+    }
+
+    /// Сетка, вписанная в другую, — подсетка того же стола: Word рисует
+    /// границы ячеек дважды, и вложенная отбрасывается.
+    #[test]
+    fn a_grid_inside_a_bigger_one_is_dropped() {
+        let big = grid_table(
+            (0..4).map(|index| grid_cell(index / 2, index % 2)).collect(),
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+        );
+        let inner = grid_table(
+            vec![grid_cell(0, 0), grid_cell(1, 0), grid_cell(1, 1)],
+            Rect::new(10.0, 10.0, 50.0, 50.0),
+        );
+        let kept = frame_tables(&[big, inner]);
+        assert_eq!(kept.len(), 1, "вложенная сетка лишняя");
+        assert_eq!(kept[0].bbox, Rect::new(0.0, 0.0, 100.0, 100.0));
     }
 }

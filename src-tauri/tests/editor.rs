@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use marinpdf_lib::editor::{self, annot, content, flow, image as editor_image, layout::TextAlign, lines, review, text, ViewRect};
-use marinpdf_lib::ops::{convert_to, info, organize, SourceRef};
+use marinpdf_lib::ops::{convert_to, info, layout, organize, SourceRef};
 use marinpdf_lib::{pdfdoc, pdfium_engine, util};
 use pdfium_render::prelude::*;
 
@@ -1038,4 +1038,61 @@ fn image_bench() {
     )
     .expect("удаление");
     say(&format!("удаление целиком (снято мест: {})", report.removed), start);
+}
+
+/// PDF с одной страницей и заданным содержимым.
+///
+/// Собираем вручную: в тесте нужна ровно та графика, которую мы хотим, а
+/// собрать её через ядро нечем — ядро пишет текст, а не линейки таблицы.
+fn page_pdf(sandbox: &Sandbox, content: &str) -> PathBuf {
+    let objects: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), content),
+    ];
+    let mut body = String::from("%PDF-1.4\n");
+    let mut offsets: Vec<usize> = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(body.len());
+        body.push_str(&format!("{} 0 obj\n{}\nendobj\n", index + 1, object));
+    }
+    let xref = body.len();
+    body.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1));
+    for offset in &offsets {
+        body.push_str(&format!("{:010} 00000 n \n", offset));
+    }
+    body.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+        objects.len() + 1,
+        xref
+    ));
+    let path = sandbox.path("table.pdf");
+    std::fs::write(&path, body).expect("записать PDF");
+    path
+}
+/// Таблица, нарисованная линиями: рамка идёт по ячейке.
+///
+/// У таблицы Word заливок нет — границы нарисованы тонкими прямоугольниками.
+/// Без них слова соседних ячеек оставались одной строкой, и рамка шла по
+/// первой строке ячейки.
+#[test]
+fn a_table_drawn_with_lines_gives_cell_frames() {
+    let sandbox = Sandbox::new("table-cells");
+    // Сетка: вертикали на 60, 86 и 115, горизонтали на 620, 660 и 700.
+    let content = "60 620 0.5 80 re f 86 620 0.5 80 re f 115 620 0.5 80 re f \
+60 700 55 0.5 re f 60 660 55 0.5 re f 60 620 55 0.5 re f \
+BT /F1 8 Tf 70 680 Td (One) Tj 1 0 0 1 92 680 Tm (Two) Tj ET \
+BT /F1 8 Tf 70 640 Td (One) Tj 1 0 0 1 92 640 Tm (Two) Tj ET";
+    let path = page_pdf(&sandbox, content);
+    let frames = lines::list_frames(&source(&path), 1).expect("рамки");
+    let mut cells: Vec<String> = frames
+        .frames
+        .iter()
+        .filter(|frame| frame.kind == layout::FrameKind::TableCell)
+        .map(|frame| frame.text.clone())
+        .collect();
+    cells.sort();
+    assert_eq!(cells, ["One", "One", "Two", "Two"], "рамки по ячейкам");
 }

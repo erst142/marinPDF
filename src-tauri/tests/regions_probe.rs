@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use marinpdf_lib::ops::regions;
 use marinpdf_lib::pdfdoc::{self, Rect};
+use marinpdf_lib::ops::tables;
 use marinpdf_lib::pdfium_engine;
 use pdfium_render::prelude::*;
 
@@ -63,7 +64,86 @@ fn regions_report() {
             );
         }
 
+        // Линейки из заливок: тонкий прямоугольник — это линия таблицы.
+        let (mut verticals, mut horizontals) = (Vec::new(), Vec::new());
+        for fill in &fills {
+            let (w, h) = (fill.rect.width(), fill.rect.height());
+            if h <= 2.5 && w >= 18.0 {
+                horizontals.push((fill.rect.y0 + fill.rect.y1) / 2.0);
+            } else if w <= 2.5 && h >= 18.0 {
+                verticals.push((fill.rect.x0 + fill.rect.x1) / 2.0);
+            }
+        }
+        let mut verticals_sorted = verticals.clone();
+        let mut horizontals_sorted = horizontals.clone();
+        verticals_sorted.sort_by(f32::total_cmp);
+        horizontals_sorted.sort_by(f32::total_cmp);
+        let cluster = |mut values: Vec<f32>| -> Vec<f32> {
+            values.sort_by(f32::total_cmp);
+            let mut out: Vec<f32> = Vec::new();
+            for value in values {
+                match out.last_mut() {
+                    Some(last) if (value - *last).abs() <= 3.0 => *last = (*last + value) / 2.0,
+                    _ => out.push(value),
+                }
+            }
+            out
+        };
+        let cv = cluster(verticals_sorted.clone());
+        let ch = cluster(horizontals_sorted.clone());
+        println!(
+            "  линейки из заливок: вертикальных {} (кластеров {}), горизонтальных {} (кластеров {})",
+            verticals.len(),
+            cv.len(),
+            horizontals.len(),
+            ch.len()
+        );
+        println!("    вертикали: {:?}", cv);
+        println!("    горизонтали: {:?}", ch);
+
         let pdfium_page = engine.pages().get(index as i32).expect("страница");
+        // Линейки от PDFium: там видны и обводки, которых нет среди заливок.
+        let area = Rect::new(0.0, 0.0, pdfium_page.width().value, pdfium_page.height().value);
+        let (pv, ph) = tables::find_rulings(&pdfium_page, area);
+        println!("  линейки от PDFium: вертикальных {}, горизонтальных {}", pv.len(), ph.len());
+        let words: Vec<Rect> = pdfium_page
+            .objects()
+            .iter()
+            .filter(|object| object.object_type() == PdfPageObjectType::Text)
+            .filter_map(|object| object.bounds().ok())
+            .map(|bounds| {
+                Rect::new(
+                    bounds.left().value,
+                    bounds.bottom().value,
+                    bounds.right().value,
+                    bounds.top().value,
+                )
+            })
+            .collect();
+        let by_fills = regions::detect_ruled_grid_cells(&cv, &ch, &words);
+        println!("  таблиц по линейкам из заливок: {}", by_fills.len());
+        for table in &by_fills {
+            println!(
+                "    ячеек {} x={:.1}..{:.1} y={:.1}..{:.1}",
+                table.cells.len(),
+                table.bbox.x0,
+                table.bbox.x1,
+                table.bbox.y0,
+                table.bbox.y1
+            );
+        }
+        let ruled = regions::detect_ruled_grid_cells(&pv, &ph, &words);
+        println!("  таблиц по линейкам PDFium: {}", ruled.len());
+        for table in &ruled {
+            println!(
+                "    ячеек {} x={:.1}..{:.1} y={:.1}..{:.1}",
+                table.cells.len(),
+                table.bbox.x0,
+                table.bbox.x1,
+                table.bbox.y0,
+                table.bbox.y1
+            );
+        }
         let (mut total, mut spanning, mut orphan) = (0, 0, 0);
         for object in pdfium_page.objects().iter() {
             if object.object_type() != PdfPageObjectType::Text {
