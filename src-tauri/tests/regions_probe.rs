@@ -1,0 +1,110 @@
+//! Разведка регионов на реальном файле: заливки, таблицы и плашки, и то, как
+//! текстовые объекты PDFium ложатся на ячейки.
+//!
+//! Запуск:
+//! 'cargo test --manifest-path src-tauri\Cargo.toml --test regions_probe -- --nocapture --ignored'
+
+use std::path::PathBuf;
+
+use marinpdf_lib::ops::regions;
+use marinpdf_lib::pdfdoc::{self, Rect};
+use marinpdf_lib::pdfium_engine;
+use pdfium_render::prelude::*;
+
+fn sample() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("MARINPDF_REGIONS_PDF") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Доля площади 'inner', лежащая внутри 'outer'.
+fn share(outer: Rect, inner: Rect) -> f32 {
+    let width = (outer.x1.min(inner.x1) - outer.x0.max(inner.x0)).max(0.0);
+    let height = (outer.y1.min(inner.y1) - outer.y0.max(inner.y0)).max(0.0);
+    let area = (inner.width() * inner.height()).max(0.01);
+    width * height / area
+}
+
+#[test]
+#[ignore = "нужен файл; запускается вручную"]
+fn regions_report() {
+    let Some(path) = sample() else {
+        println!("Файл не найден — задайте MARINPDF_REGIONS_PDF");
+        return;
+    };
+    let doc = pdfdoc::load(&path, None).expect("lopdf");
+    let ids = pdfdoc::page_ids(&doc);
+    let engine = pdfium_engine::open(&path, None).expect("pdfium");
+    println!("Файл: {}", path.display());
+
+    for (index, id) in ids.iter().enumerate() {
+        let fills = regions::page_fills(&doc, *id);
+        let page = pdfdoc::visible_box(&doc, *id);
+        let found = regions::regions_of(&fills, page);
+        println!(
+            "\n=== страница {}: заливок {}, регионов {} ===",
+            index + 1,
+            fills.len(),
+            found.len()
+        );
+        for region in &found {
+            println!(
+                "  {:?} x={:.1}..{:.1} y={:.1}..{:.1} ячеек {}",
+                region.kind,
+                region.rect.x0,
+                region.rect.x1,
+                region.rect.y0,
+                region.rect.y1,
+                region.cells.len()
+            );
+        }
+
+        let pdfium_page = engine.pages().get(index as i32).expect("страница");
+        let (mut total, mut spanning, mut orphan) = (0, 0, 0);
+        for object in pdfium_page.objects().iter() {
+            if object.object_type() != PdfPageObjectType::Text {
+                continue;
+            }
+            let Ok(bounds) = object.bounds() else {
+                continue;
+            };
+            let rect = Rect::new(
+                bounds.left().value,
+                bounds.bottom().value,
+                bounds.right().value,
+                bounds.top().value,
+            );
+            total += 1;
+            for region in &found {
+                if share(region.rect, rect) < 0.5 {
+                    continue;
+                }
+                let touched: Vec<usize> = region
+                    .cells
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, cell)| share(cell.rect, rect) >= 0.1)
+                    .map(|(cell, _)| cell)
+                    .collect();
+                if touched.is_empty() {
+                    orphan += 1;
+                    println!(
+                        "    объект x={:.1}..{:.1} y={:.1}..{:.1} в регионе, но не в ячейке",
+                        rect.x0, rect.x1, rect.y0, rect.y1
+                    );
+                } else if touched.len() > 1 {
+                    spanning += 1;
+                    println!(
+                        "    объект x={:.1}..{:.1} y={:.1}..{:.1} пересекает ячейки {:?}",
+                        rect.x0, rect.x1, rect.y0, rect.y1, touched
+                    );
+                }
+            }
+        }
+        println!("  текстовых объектов {total}, пересекают несколько ячеек: {spanning}, без ячейки: {orphan}");
+    }
+}

@@ -1,8 +1,9 @@
 # Проверки исходников на каждое изменение.
 #
-# Здесь только то, что не требует сборки ядра: типы фронтенда, зеркало
-# Rust-структур в TypeScript, словари языка и ESLint. Полная сборка с
-# установщиком живёт в release.yml — там нужен PDFium и окружение MSVC.
+# Здесь быстрые проверки, которые не требуют сборки установщика: типы
+# фронтенда, зеркало Rust-структур в TypeScript, словари языка, ESLint и тесты
+# ядра. Полная сборка с установщиком живёт в release.yml — там нужен PDFium,
+# окружение MSVC и подпись пакета оболочки.
 name: Проверки
 
 on:
@@ -43,3 +44,43 @@ jobs:
 
       - name: ESLint
         run: npm run lint:eslint
+
+  tests:
+    name: Тесты ядра
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Исходники
+        uses: actions/checkout@v4
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Кэш cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Зависимости фронтенда
+        run: npm ci
+
+      # Библиотека PDFium в репозитории не лежит — она привязана к версии
+      # биндингов. Без неё тесты, которые гоняют настоящий документ через
+      # движок, не пойдут.
+      - name: Библиотека PDFium
+        run: npm run setup:pdfium
+
+      - name: Тесты ядра
+        shell: pwsh
+        run: |
+          # `vswhom-sys` из цепочки Tauri — обёртка на C, ей нужен `cl.exe`,
+          # поэтому окружение MSVC подтягивается вручную, как на машине сборки.
+          . .\scripts\msvc-env.ps1
+          cargo test --locked --manifest-path src-tauri\Cargo.toml -j 4 --no-fail-fast
