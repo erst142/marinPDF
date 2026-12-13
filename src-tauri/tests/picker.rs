@@ -56,7 +56,10 @@ fn снимок_совпадает_с_пикселем_под_курсором()
     assert!(capture.grab(x - 7, y - 7), "снимок экрана снят");
 
     let color = sample::average(capture.frame(), Probe::Single, x, y).expect("цвет под курсором есть");
-    let read = (color.r as u32) | ((color.g as u32) << 8) | ((color.b as u32) << 16);
+    // Порядок байтов — как в `color_at`: `0xRRGGBB`. Обратный порядок
+    // проходит только на серых пикселях, где R и B совпадают, и потому
+    // ошибку не видно на пустом сером рабочем столе.
+    let read = ((color.r as u32) << 16) | ((color.g as u32) << 8) | color.b as u32;
     assert_eq!(read, expected, "снимок и GetPixel видят один и тот же пиксель");
 }
 
@@ -75,7 +78,7 @@ fn усреднение_не_затягивает_край_экрана() {
     };
     assert!(capture.grab(x - 7, y - 7));
     let color = sample::average(capture.frame(), Probe::Box5, x, y).expect("цвет есть");
-    let read = (color.r as u32) | ((color.g as u32) << 8) | ((color.b as u32) << 16);
+    let read = ((color.r as u32) << 16) | ((color.g as u32) << 8) | color.b as u32;
     // Усреднение по нескольким пикселям может дать соседний оттенок, но не
     // чёрный: значит, за краем экрана ничего не подмешалось.
     assert_ne!(read, 0, "край экрана не затянуло чёрным");
