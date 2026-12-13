@@ -922,7 +922,7 @@ export function TitleBar() {
     // есть что и без правок: на диске человека его нет вовсе.
     if (!hasUnsaved(active.id) && !active.converted && !markup.dirty) {
       notify({
-        kind: 'info',
+        kind: 'error',
         title: t('shell.titleBar.save.nothing'),
         detail: t('shell.titleBar.save.nothingDetail'),
       });
@@ -961,7 +961,7 @@ export function TitleBar() {
       // вместо привычной панели открылось письмо.
       if (outcome.method === 'mail') {
         notify({
-          kind: 'info',
+          kind: 'success',
           title: t('shell.titleBar.share.mailTitle'),
           detail: outcome.note ?? t('shell.titleBar.share.mailDefault'),
         });

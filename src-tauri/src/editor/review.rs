@@ -60,9 +60,10 @@ const REPLY_FLAGS: i64 = 4 | 8 | 16;
 /// Состояние: то же плюс `Hidden` — так его пишет Acrobat.
 const STATE_FLAGS: i64 = 2 | 4 | 8 | 16;
 
-/// Цвета пометок по умолчанию: жёлтый маркер и красная рамка.
-const HIGHLIGHT_COLOUR: &str = "#ffd400";
-const AREA_COLOUR: &str = "#e11d48";
+/// Цвет примечаний: жёлтый, один на все виды — и на тексте, и на рамке.
+/// По жёлтому на листе видно, где комментарий, а где правка: правки
+/// рисуются палитрой, в которой жёлтого нет (см. `HIGHLIGHT_COLORS`).
+const COMMENT_COLOUR: &str = "#ffd400";
 /// Толщина рамки пометки-области, пункты.
 const AREA_LINE: f32 = 1.5;
 /// Цитата под пометкой — не длиннее, чтобы список не превращался в текст.
@@ -71,12 +72,18 @@ const QUOTE_LIMIT: usize = 240;
 /// Виды аннотаций, которые бывают комментариями (12.5.6, «markup
 /// annotations»), кроме `Popup`: окно — часть своей аннотации.
 const MARKUP: &[&[u8]] = &[
-    b"Text", b"FreeText", b"Line", b"Square", b"Circle", b"Polygon", b"PolyLine", b"Highlight", b"Underline",
-    b"Squiggly", b"StrikeOut", b"Stamp", b"Caret", b"Ink", b"FileAttachment", b"Redact",
+    b"Text", b"FreeText", b"Line", b"Square", b"Circle", b"Polygon", b"PolyLine", b"Highlight", b"Stamp", b"Caret",
+    b"Ink", b"FileAttachment", b"Redact",
 ];
 
+/// Правки чужих программ: зачёркивание, подчёркивание, волнистое подчёркивание.
+/// Это разметка правки, а не комментарий, и в списке примечаний ей не
+/// место: такую правку человек видит на листе, а список показывает то, на
+/// что надо ответить.
+const EDITS: &[&[u8]] = &[b"Underline", b"Squiggly", b"StrikeOut"];
+
 /// Пометки, под которыми лежит текст, — у них есть цитата.
-const OVER_TEXT: &[&[u8]] = &[b"Highlight", b"Underline", b"Squiggly", b"StrikeOut", b"Square", b"Circle"];
+const OVER_TEXT: &[&[u8]] = &[b"Highlight", b"Square", b"Circle"];
 
 // ---------------------------------------------------------------------------
 // Для интерфейса
@@ -385,7 +392,7 @@ fn page_threads(doc: &Document, page_id: ObjectId, page: u32) -> Vec<(ReviewThre
 
     let mut threads = Vec::new();
     for root in &list {
-        if root.reply_to().is_some() || !MARKUP.contains(&root.subtype()) {
+        if root.reply_to().is_some() || !MARKUP.contains(&root.subtype()) || EDITS.contains(&root.subtype()) {
             continue;
         }
         let descendants: Vec<&Entry> = list.iter().filter(|e| e.id != root.id && e.reply_to().is_some() && root_of(e) == root.id).collect();
@@ -595,10 +602,7 @@ pub fn add_mark(doc: &mut Document, page_id: ObjectId, mark: &ReviewMark) -> App
         return Err(AppError::msg("Напишите, что здесь поправить: пустой комментарий не нужен никому"));
     }
     let space = PageSpace::of(doc, page_id);
-    let colour = Rgb::parse(mark.color.as_deref().unwrap_or(match mark.kind {
-        MarkKind::Text => HIGHLIGHT_COLOUR,
-        MarkKind::Area => AREA_COLOUR,
-    }));
+    let colour = Rgb::parse(mark.color.as_deref().unwrap_or(COMMENT_COLOUR));
     let name = new_name("review");
 
     let mut dict = dictionary! {
@@ -607,7 +611,7 @@ pub fn add_mark(doc: &mut Document, page_id: ObjectId, mark: &ReviewMark) -> App
         "NM" => literal(&name),
         "T" => pdfdoc::text_string(mark.author.trim()),
         "Contents" => pdfdoc::text_string(mark.text.trim()),
-        "Subj" => pdfdoc::text_string("Правка"),
+        "Subj" => pdfdoc::text_string("Примечание"),
         "M" => pdf_date(),
         "CreationDate" => pdf_date(),
         "F" => Object::Integer(PRINT),
@@ -924,7 +928,7 @@ mod tests {
         assert_eq!((thread.id.as_str(), thread.kind.as_str()), (name.as_str(), "highlight"));
         assert_eq!(thread.text, "Поправить дату");
         assert_eq!(thread.author.as_deref(), Some("Автор"));
-        assert_eq!(thread.color.as_deref(), Some(HIGHLIGHT_COLOUR));
+        assert_eq!(thread.color.as_deref(), Some(COMMENT_COLOUR));
         assert!(!thread.done && thread.replies.is_empty());
         for (seen, want) in thread.rects.iter().zip(&rects) {
             assert!((seen.left - want.left).abs() < 1e-3 && (seen.top - want.top).abs() < 1e-3, "{seen:?} против {want:?}");

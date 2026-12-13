@@ -1386,8 +1386,23 @@ fn detect_tables(lines: &[TextLine], taken: &[(usize, usize)]) -> Vec<TableGrid>
             probe_row(line, &skip)
         })
         .collect();
-    regions::grid_tables(&rows)
-        .into_iter()
+    // Таблица по коридорам: столбцы отстоят друг от друга пустыми полосами.
+    // Ею читается таблица, у которой столбец с длинным текстом: по правилу
+    // «ячейка — короткий текст» такой столбец в таблицу не попадал, и таблица
+    // читалась по столбцам — выделение по строке захватывало чужой столбец.
+    let mut found = regions::corridor_tables(&rows);
+    // Таблица по сетке — там, где коридоров не нашлось. Если обе нашли одно и
+    // то же место, верит коридор: он режет строки по настоящим промежуткам
+    // между ячейками, а сетка — по совпадению левых краёв.
+    for region in regions::grid_tables(&rows) {
+        let shadowed = found.iter().any(|known| {
+            overlap(&known.rect, &region.rect) && known.cells.len() >= region.cells.len()
+        });
+        if !shadowed {
+            found.push(region);
+        }
+    }
+    found.into_iter()
         .filter_map(|region| grid_of(region, lines))
         .map(|mut table| {
             // Слова настоящей ячейки ячейке по выравниванию не достаются:
@@ -1400,6 +1415,11 @@ fn detect_tables(lines: &[TextLine], taken: &[(usize, usize)]) -> Vec<TableGrid>
         })
         .filter(|table| table.cells.len() >= 4)
         .collect()
+}
+
+/// Пересекаются ли два прямоугольника.
+fn overlap(a: &Rect, b: &Rect) -> bool {
+    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 }
 
 /// Строка текста в виде строки для детектора таблиц.
@@ -1510,15 +1530,26 @@ fn grid_of(region: regions::Region, lines: &[TextLine]) -> Option<TableGrid> {
             // Слово, чьи чернила по большей части лежат в таблице, — тоже её.
             let ink = word.ink_rect.unwrap_or(word.rect);
             if share(region.rect, ink) >= 0.6 {
-                if let Some(cell) = cells
-                    .iter_mut()
-                    .min_by(|a, b| {
-                        let da = distance(ink, a.rect);
-                        let db = distance(ink, b.rect);
-                        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-                    })
-                {
-                    cell.refs.push((line_index, word_index));
+                // Запасное правило берёт только ту ячейку, к которой слово
+                // примыкает: соседний столбец ячейку не занимает.
+                //
+                // Раньше здесь бралась ближайшая ячейка вообще. Из-за этого
+                // ячейка вбирала слова соседнего столбца, её текст
+                // получался сшитым из двух столбцов, а сам текст ячейки
+                // рвался на обрывки. В редакторе такой обрывок рисуется
+                // рамкой поверх соседних ячеек — текст съезжал.
+                let mut best: Option<(f32, usize)> = None;
+                for (index, cell) in cells.iter().enumerate() {
+                    if share(cell.rect, ink) <= 0.0 {
+                        continue;
+                    }
+                    let gap = distance(ink, cell.rect);
+                    if best.map_or(true, |(nearest, _)| gap < nearest) {
+                        best = Some((gap, index));
+                    }
+                }
+                if let Some((_, index)) = best {
+                    cells[index].refs.push((line_index, word_index));
                 }
             }
         }
@@ -2563,7 +2594,7 @@ pub fn page_text_layer_from(
     // Ссылки идут тем же ответом и тем же пересчётом координат: второй запрос
     // на каждую страницу был бы вторым открытием документа, а второй пересчёт
     // — вторым местом, где повёрнутая страница может уехать.
-    let links = crate::ops::links::page_links(&page, &text_lines, &to_display);
+    let links = crate::ops::links::page_links(doc, &page, &text_lines, &to_display);
 
     // Границы колонок — тем же пересчётом, что и строки: после поворота
     // страницы колонка едет вместе с текстом.

@@ -281,7 +281,7 @@ fn link_uri(word: &Word, links: &[PageLink]) -> Option<String> {
         if rect.x0 <= cx && cx <= rect.x1 && rect.y0 <= cy && cy <= rect.y1 {
             return Some(match &link.target {
                 LinkTarget::Uri { uri } => uri.clone(),
-                LinkTarget::Page { page } => format!("#page-{page}"),
+                LinkTarget::Page { page, .. } => format!("#page-{page}"),
             });
         }
     }
@@ -829,7 +829,7 @@ mod tests {
         second.number = 2;
         second.links.push(PageLink {
             rect: Rect::new(40.0, 690.0, 120.0, 715.0),
-            target: LinkTarget::Page { page: 1 },
+            target: LinkTarget::Page { page: 1, top: None },
         });
         let markdown = render_document(&[first, second]);
         assert!(markdown.contains("[в начало](#page-1)"), "{}", markdown);

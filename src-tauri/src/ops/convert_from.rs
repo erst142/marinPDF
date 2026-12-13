@@ -393,7 +393,7 @@ pub fn to_markdown(
         // Начертание нужно только тут: ради него движок опрашивает шрифт
         // каждого знака, а остальным инструментам это ни к чему.
         let lines = info::page_text_lines_with_style(&page)?;
-        let link_boxes = links::page_link_targets(&page, &lines)
+        let link_boxes = links::page_link_targets(&doc, &page, &lines)
             .into_iter()
             .map(|(rect, target)| markdown::PageLink { rect, target })
             .collect();

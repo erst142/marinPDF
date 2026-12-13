@@ -698,6 +698,21 @@ dialog.mp-dialog.mp-dialog-closing::backdrop {
   background: color-mix(in oklab, #ff9226 40%, transparent);
 }
 
+/* Находки скрытия данных: то, что предпросмотр нашёл под удаление.
+ *
+ * Красный — тот же цвет, которым текст закрывают в самом файле. Видно, что
+ * именно исчезнет, и видно это раньше, чем что-нибудь исчезнет. */
+.mp-redaction {
+  background: color-mix(in oklab, #e11d48 35%, transparent);
+  mix-blend-mode: multiply;
+  box-shadow: 0 0 0 1px color-mix(in oklab, #be123c 55%, transparent);
+}
+
+.dark .mp-redaction {
+  background: color-mix(in oklab, #e11d48 30%, transparent);
+  mix-blend-mode: normal;
+}
+
 .text-layer ::-moz-selection {
   background: transparent;
 }

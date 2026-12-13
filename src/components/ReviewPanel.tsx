@@ -21,7 +21,6 @@ import {
   MessagesSquare,
   MoreHorizontal,
   Pencil,
-  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -249,21 +248,6 @@ export function ReviewPanel() {
                     className="flex items-center gap-1 rounded border border-line-mid px-1.5 py-0.5 text-[11px] text-secondary transition-colors hover:border-danger-line hover:text-danger-fg disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Eraser className="h-3.5 w-3.5" />
-                  </button>
-                </Tooltip>
-                <Tooltip label={t('editor.review.area.hint')}>
-                  <button
-                    type="button"
-                    onClick={() => view.toggleEditor('review')}
-                    className={clsx(
-                      'flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] transition-colors',
-                      view.editorOnPage?.action === 'review'
-                        ? 'border-warning-line bg-warning-soft text-warning-fg'
-                        : 'border-line-mid text-secondary hover:border-warning-line hover:text-warning-fg',
-                    )}
-                  >
-                    <Square className="h-3.5 w-3.5" />
-                    {t('editor.review.area.button')}
                   </button>
                 </Tooltip>
               </div>

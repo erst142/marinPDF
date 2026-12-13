@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 use crate::imaging;
+use crate::ops::info::PageDisplay;
 use crate::ops::offpage::{self, OffPageHit};
 use crate::ops::{active, sanitize, BoxRect, OpOutcome, SourceRef, Timer};
 use crate::pdfdoc::{self, Rect};
@@ -66,6 +67,7 @@ pub enum PiiPreset {
     BankCard,
     BankAccount,
     FullNameRu,
+    FullNameLat,
     BirthDate,
     IpAddress,
 }
@@ -79,11 +81,21 @@ impl PiiPreset {
             PiiPreset::PassportRu => r"\b\d{2}\s?\d{2}\s?\d{6}\b",
             // ИНН физлица (12 цифр) и организации (10).
             PiiPreset::Inn => r"\b(\d{12}|\d{10})\b",
-            PiiPreset::Email => r"[\w.+-]+@[\w-]+\.[\w.-]+",
-            PiiPreset::Phone => r"(?:\+7|\b8)[\s\-(]?\d{3}[\s\-)]?\d{3}[\s-]?\d{2}[\s-]?\d{2}\b",
+            // Адрес почты. Домен должен кончиться буквами: иначе в находку
+            // уезжает точка после адреса («...@google.com.»), и под плашкой
+            // пропадает знак препинания.
+            PiiPreset::Email => r"[\w.+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}",
+            // Телефон: российский номер и международный с кодом страны.
+            // Сколько именно цифр — проверяет phone_is_valid: без проверки
+            // под шаблон попадали номера страниц и куски формул.
+            PiiPreset::Phone => r"(?:\+7|\b8)[ \t\-(]?\d{3}[ \t\-)]?\d{3}[ \t-]?\d{2}[ \t-]?\d{2}\b|\+\d[\d \t.\-()]{6,18}\d",
             PiiPreset::BankCard => r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b",
             // Расчётный счёт — 20 цифр.
             PiiPreset::BankAccount => r"\b\d{20}\b",
+            // Имя латиницей шаблоном не ловится: его находят по месту, рядом с
+            // адресом почты (см. `find_names_near_mail`). Здесь — описание для
+            // подсказки в интерфейсе.
+            PiiPreset::FullNameLat => r"\p{Lu}\p{Ll}+ \p{Lu}\p{Ll}+ — рядом с адресом почты",
             // «Иванов Иван Иванович», «Иванов И. И.», «И. И. Иванов».
             //
             // Инициалы стоят и перед фамилией, и после неё, а в распознанном
@@ -117,6 +129,7 @@ impl PiiPreset {
             PiiPreset::BankCard => "Банковская карта",
             PiiPreset::BankAccount => "Расчётный счёт",
             PiiPreset::FullNameRu => "ФИО",
+            PiiPreset::FullNameLat => "ФИО (латиница)",
             PiiPreset::BirthDate => "Дата рождения",
             PiiPreset::IpAddress => "IP-адрес",
         }
@@ -133,6 +146,7 @@ impl PiiPreset {
             PiiPreset::Snils => Some(snils_is_valid),
             PiiPreset::Inn => Some(inn_is_valid),
             PiiPreset::BankCard => Some(luhn_is_valid),
+            PiiPreset::Phone => Some(phone_is_valid),
             _ => None,
         }
     }
@@ -147,6 +161,7 @@ impl PiiPreset {
             PiiPreset::BankCard,
             PiiPreset::BankAccount,
             PiiPreset::FullNameRu,
+            PiiPreset::FullNameLat,
             PiiPreset::BirthDate,
             PiiPreset::IpAddress,
         ]
@@ -227,6 +242,27 @@ fn luhn_is_valid(text: &str) -> bool {
         })
         .sum();
     sum % 10 == 0
+}
+
+/// Телефон: российский номер и международный.
+///
+/// Российский — код 8 или +7 и десять цифр после него. Международный — код
+/// страны и от девяти до пятнадцати цифр. Проверка нужна потому, что сам
+/// шаблон ловит и просто длинное число: без неё под телефон попадали номера
+/// страниц и куски формул.
+fn phone_is_valid(text: &str) -> bool {
+    let trimmed = text.trim();
+    let digits = digits_of(text);
+    if trimmed.starts_with('+') {
+        if !(9..=15).contains(&digits.len()) {
+            return false;
+        }
+        // Код страны — до первого разделителя; дальше идёт сам номер.
+        let code = trimmed[1..].chars().take_while(|c| c.is_ascii_digit()).count();
+        return (1..=3).contains(&code);
+    }
+    // Российский номер: код 8 или +7 и десять цифр после него.
+    digits.len() == 11
 }
 
 /// Описание одного шаблона для интерфейса.
@@ -344,6 +380,20 @@ pub struct PageRect {
     pub rect: BoxRect,
 }
 
+/// Рамка находки в координатах экрана: от левого верхнего угла страницы.
+///
+/// Ядро считает рамки в своих координатах (начало — левый нижний угол), а
+/// просмотрщик рисует лист так, как его видно: с поворотом `/Rotate` и от
+/// левого верхнего угла. Пересчёт лежит в [`PageDisplay`].
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedactionZone {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RedactionHit {
@@ -352,6 +402,9 @@ pub struct RedactionHit {
     pub preview: String,
     pub source: String,
     pub rect: BoxRect,
+    /// Где находка лежит на экране. `None` — посчитать нечем: значение поля
+    /// формы лежит в словаре документа, а не на листе.
+    pub display: Option<RedactionZone>,
 }
 
 /// Предпросмотр: находки на листе и вне его.
@@ -466,6 +519,11 @@ pub(crate) fn compile_rules(options: &RedactOptions) -> AppResult<Vec<CompiledRu
     };
 
     for preset in &options.presets {
+        // Имя латиницей шаблоном не ищется: оно находится по месту, рядом с
+        // адресом почты (см. `find_names_near_mail`).
+        if *preset == PiiPreset::FullNameLat {
+            continue;
+        }
         // Шаблоны состоят из цифр и явных классов, регистр им безразличен —
         // кроме ФИО, где заглавные буквы несут смысл.
         let pattern = preset.pattern();
@@ -700,6 +758,38 @@ impl PageText {
             .take(range.1 - range.0 + 1)
             .collect()
     }
+
+    /// Текст в прямоугольнике: по строкам, с границами знаков.
+    ///
+    /// В прямоугольник попадают только знаки, целиком в него помещающиеся:
+    /// знак, разрезанный краем, в находку не берётся.
+    fn region_text(&self, region: Rect) -> Vec<(usize, usize, String)> {
+        let mut out = Vec::new();
+        for (start, end) in &self.lines {
+            let mut first = None;
+            let mut last = 0;
+            for index in *start..=*end {
+                let rect = self.rects[index];
+                if rect.x0 < region.x0
+                    || rect.x1 > region.x1
+                    || rect.y0 < region.y0
+                    || rect.y1 > region.y1
+                {
+                    continue;
+                }
+                if first.is_none() {
+                    first = Some(index);
+                }
+                last = index;
+            }
+            let Some(first) = first else {
+                continue;
+            };
+            let text: String = self.chars[first..=last].iter().collect();
+            out.push((first, last, text));
+        }
+        out
+    }
 }
 
 fn build_page_text(page: &PdfPage) -> AppResult<PageText> {
@@ -768,6 +858,12 @@ fn match_rects(page_text: &PageText, range: (usize, usize), padding: f32) -> Vec
 
     let mut lines: Vec<Rect> = Vec::new();
     for rect in &page_text.rects[first..=last] {
+        // Пробел не имеет ни чернил, ни высоты: он ничего не значит, но рвал
+        // находку на части — «Ashish Vaswani» превращался в три находки, по
+        // одной на слово. Пустые рамки в зону не идут.
+        if rect.height() < 0.5 {
+            continue;
+        }
         // Символы на одной строке имеют близкие вертикальные границы.
         let on_same_line = lines.last().map(|last: &Rect| same_line(*last, *rect));
         match on_same_line {
@@ -918,6 +1014,7 @@ fn page_hits(source: &SourceRef, options: &RedactOptions, rules: &[CompiledRule]
     let mut surnames: Vec<String> = Vec::new();
     for number in targets {
         let page = doc.pages().get((number - 1) as i32)?;
+        let display = PageDisplay::of(&page);
         let page_text = build_page_text(&page)?;
         for rule in rules {
             for found in find_in_page(&page_text, rule, options.padding) {
@@ -932,6 +1029,21 @@ fn page_hits(source: &SourceRef, options: &RedactOptions, rules: &[CompiledRule]
                         preview: found.preview.clone(),
                         source: rule.label.clone(),
                         rect: BoxRect::from_rect(rect),
+                        display: Some(display_zone(&display, rect)),
+                    });
+                }
+            }
+        }
+        // Имя латиницей: рядом с адресом почты, а не по всему листу.
+        if options.presets.contains(&PiiPreset::FullNameLat) {
+            for found in find_names_near_mail(&page_text, options.padding) {
+                for rect in found.rects {
+                    hits.push(RedactionHit {
+                        page: number,
+                        preview: found.preview.clone(),
+                        source: "ФИО (рядом с почтой)".into(),
+                        rect: BoxRect::from_rect(rect),
+                        display: Some(display_zone(&display, rect)),
                     });
                 }
             }
@@ -943,6 +1055,7 @@ fn page_hits(source: &SourceRef, options: &RedactOptions, rules: &[CompiledRule]
             preview: "Выделенная область".into(),
             source: "Вручную".into(),
             rect: manual.rect,
+            display: None,
         });
     }
 
@@ -976,6 +1089,7 @@ fn find_context_surnames(
     let mut out = Vec::new();
     for number in targets {
         let page = doc.pages().get((number - 1) as i32)?;
+        let display = PageDisplay::of(&page);
         let page_text = build_page_text(&page)?;
         // Уже закрытое первым проходом и отмеченное мышью повторно не берём.
         let covered: Vec<Rect> = known
@@ -990,11 +1104,234 @@ fn find_context_surnames(
                     preview: found.preview.clone(),
                     source: "ФИО (по контексту)".into(),
                     rect: BoxRect::from_rect(rect),
+                    display: Some(display_zone(&display, rect)),
                 });
             }
         }
     }
     Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Имя латиницей рядом с адресом почты
+// ---------------------------------------------------------------------------
+
+/// Насколько выше адреса искать имя, в пунктах.
+///
+/// Имя в шапке стоит над своим адресом, а между ними может быть строка с
+/// местом работы: «Ashish Vaswani — Google Brain — avaswani@google.com».
+/// Полосы в 34 пункта хватает на обе строки и не достаёт до заголовка.
+const NAME_BAND: f32 = 34.0;
+
+/// Допуск по горизонтали: имя может начинаться левее адреса.
+const NAME_SLACK: f32 = 8.0;
+
+/// Насколько далеко от адреса ищется имя слева на той же строке, в пунктах.
+const NAME_BESIDE: f32 = 140.0;
+
+/// Насколько близко к адресу должно стоять имя на той же строке, в пунктах.
+const NAME_NEAR: f32 = 24.0;
+
+const NOT_A_PERSON_FIRST: &[&str] = &["the", "this", "that", "these", "those", "we", "our", "they", "them",
+     "it", "its", "he", "she", "his", "her", "you", "your", "in", "on", "at", "of", "and", "or", "but",
+     "if", "for", "to", "by", "with", "from", "as", "is", "are", "was", "were", "be", "been", "have", "has",
+     "had", "do", "does", "did", "can", "could", "will", "would", "shall", "should", "may", "might", "must",
+     "not", "no", "all", "any", "some", "each", "every", "other", "another", "both", "more", "most", "less",
+     "very", "much", "many", "few", "such", "what", "which", "who", "when", "where", "while", "why", "how",
+     "there", "here", "then", "than", "so", "too", "also", "just", "now", "new", "use", "used", "using",
+     "based", "given", "let", "see", "note", "thus", "hence", "therefore", "however", "moreover",
+     "furthermore", "figure", "table", "equation", "tab", "fig", "layer", "layers", "input", "output",
+     "model", "models", "data", "result", "results", "method", "methods", "approach", "approaches", "paper",
+     "work", "works", "study", "studies", "section", "appendix", "abstract", "introduction", "conclusion",
+     "references", "acknowledgements", "keywords", "attention", "present", "presents", "presented",
+     "propose", "proposed", "introduce", "introduced", "overview", "background", "related", "future",
+     "summary", "index", "volume", "chapter", "part", "case", "cases", "example", "examples", "problem",
+     "problems", "solution", "solutions", "task", "tasks", "training", "test", "tests", "testing",
+     "evaluation", "experiment", "experiments", "performance", "accuracy", "first", "second", "third",
+     "next", "previous", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+     "author", "authors", "editor", "editors", "affiliation", "affiliations", "email", "e-mail", "mail",
+     "phone", "tel", "address", "website", "url", "http", "https", "www", "version", "revision", "draft",
+     "category", "subject", "highlights", "supplement", "we", "i", "my", "our", "ours", "yours", "theirs",
+     "him", "them", "whose", "whom",];
+
+const NOT_A_PERSON_LAST: &[&str] = &["brain", "research", "university", "institute", "college", "school",
+     "laboratory", "lab", "labs", "center", "centre", "academy", "foundation", "association", "society",
+     "group", "company", "corporation", "inc", "ltd", "llc", "corp", "technologies", "technology",
+     "systems", "networks", "media", "publishing", "press", "studio", "works", "team", "project",
+     "department", "faculty", "engineering", "science", "sciences", "intelligence", "robotics", "analytics",
+     "solutions", "services", "software", "ventures", "capital", "holdings", "industries", "global",
+     "digital", "data", "communications", "electronics", "energy", "health", "pharma", "bank", "insurance",
+     "consulting", "partners", "associates", "limited", "plc", "gmbh", "ag", "sa", "bv", "oy", "ab", "kg",
+     "pte", "llp", "hospital", "museum", "ministry", "agency", "authority", "commission", "committee",
+     "council", "board", "union", "office", "government", "parliament", "congress", "senate", "party",
+     "movement", "army", "navy", "campus", "staff", "division", "gallery", "festival", "summit", "forum",
+     "symposium", "workshop", "conference", "journal", "proceedings", "transactions", "letters", "review",
+     "reviews", "house", "homes", "properties", "industry", "polytechnic", "observatory", "conservatory",
+     "clinic", "bureau", "panel", "force", "service", "unit", "section", "branch", "headquarters", "tower",
+     "hall", "yard", "gardens", "square", "avenue", "boulevard", "street", "road", "lane", "court", "plaza",
+     "mall", "market", "hub", "engineering", "engineer", "manager", "director", "president", "officer",
+     "consultant", "specialist", "analyst", "designer", "developer", "scientist", "researcher", "professor",
+     "doctor", "dr", "head", "chief", "lead", "coordinator", "administrator", "reviewer", "assistant",
+     "intern", "member", "founder", "ceo", "cto", "cfo", "coo", "teacher", "student", "writer", "reporter",
+     "journalist", "secretary", "treasurer", "chairman", "chairwoman", "speaker", "moderator", "panelist",
+     "associate", "technician", "operator", "driver", "worker", "clerk", "cashier", "customer", "client",
+     "visitor", "guest", "delegate", "applicant", "candidate", "patient", "citizen", "resident", "taxpayer",
+     "voter", "employee", "employer", "toronto", "london", "paris", "berlin", "munich", "hamburg",
+     "amsterdam", "brussels", "vienna", "prague", "warsaw", "kyiv", "kiev", "moscow", "cambridge", "oxford",
+     "harvard", "stanford", "berkeley", "yale", "princeton", "cornell", "waterloo", "vancouver", "montreal",
+     "melbourne", "sydney", "auckland", "singapore", "mumbai", "delhi", "bangalore", "beijing", "shanghai",
+     "tokyo", "seoul", "taipei", "dubai", "cairo", "lagos", "nairobi", "johannesburg", "rome", "milan",
+     "madrid", "lisbon", "dublin", "edinburgh", "glasgow", "stockholm", "oslo", "helsinki", "copenhagen",
+     "zurich", "geneva", "athens", "boston", "seattle", "denver", "austin", "chicago", "houston", "miami",
+     "dallas", "phoenix", "portland", "aviv", "haifa", "jerusalem", "usa", "uk", "germany", "france",
+     "canada", "china", "japan", "india",];
+
+/// Имя латиницей рядом с адресом почты.
+///
+/// ## Почему не шаблоном
+///
+/// «Ashish Vaswani» и «Google Brain» устроены одинаково: две заглавные
+/// слова. Отличаются они не формой, а местом: имя стоит в шапке над своим
+/// адресом. Поэтому имя ищется рядом с адресом, а слова, которыми называют
+/// организации и должности, отсекаются списком (см. [`not_a_person`]).
+///
+/// Это отдельный проход, а не шаблон: шаблон по листу не умеет смотреть по
+/// месту.
+fn find_names_near_mail(page_text: &PageText, padding: f32) -> Vec<NameHit> {
+    let rule = CompiledRule {
+        regex: email_regex().clone(),
+        label: PiiPreset::Email.label().to_string(),
+        check: None,
+        single_line: false,
+        fold: false,
+        captures_surname: false,
+    };
+    let mut out: Vec<NameHit> = Vec::new();
+    let mut seen: Vec<(usize, usize)> = Vec::new();
+    for address in find_in_page(page_text, &rule, 0.0) {
+        for rect in address.rects {
+            for found in names_around(page_text, rect, padding) {
+                // Одно имя находится по нескольким адресам рядом — по первому.
+                if seen.contains(&found.range) {
+                    continue;
+                }
+                seen.push(found.range);
+                out.push(found);
+            }
+        }
+    }
+    out
+}
+
+/// Найденное имя рядом с адресом.
+struct NameHit {
+    /// Текст имени — как он написан в документе.
+    preview: String,
+    /// Зоны: по одной на строку, если имя перенесено.
+    rects: Vec<Rect>,
+    /// Диапазон знаков на странице: по нему находка не считается дважды.
+    range: (usize, usize),
+}
+
+/// Имена рядом с адресом почты.
+///
+/// Смотрятся две зоны: полоса над адресом и кусок той же строки слева от
+/// него («Ashish Vaswani <avaswani@google.com>»).
+fn names_around(page_text: &PageText, mail: Rect, padding: f32) -> Vec<NameHit> {
+    let mut out = Vec::new();
+    // Полоса над адресом: там стоит имя.
+    let above = Rect::new(
+        mail.x0 - NAME_SLACK,
+        mail.y1,
+        mail.x1 + NAME_SLACK,
+        mail.y1 + NAME_BAND,
+    );
+    // Слева на той же строке: имя перед адресом в угловых скобках.
+    let beside = Rect::new(
+        mail.x0 - NAME_BESIDE,
+        mail.y0 - 1.0,
+        mail.x0 - 1.0,
+        mail.y1 + 1.0,
+    );
+    for (region, must_be_near) in [(above, false), (beside, true)] {
+        for (first, _, text) in page_text.region_text(region) {
+            for found in latin_name_regex().find_iter(&text) {
+                let start = first + char_index(&text, found.start());
+                let end = first + char_index(&text, found.end()).saturating_sub(1);
+                let preview = page_text.original((start, end)).trim().to_string();
+                if preview.is_empty() || not_a_person(&preview) {
+                    continue;
+                }
+                let rects = match_rects(page_text, (start, end), padding);
+                // На той же строке имя стоит вплотную к адресу: иначе в зону
+                // попал бы конец соседней колонки.
+                if must_be_near && !rects.iter().all(|rect| mail.x0 - rect.x1 <= NAME_NEAR) {
+                    continue;
+                }
+                out.push(NameHit {
+                    preview,
+                    rects,
+                    range: (start, end),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Не человек ли это: организация, должность или город.
+fn not_a_person(name: &str) -> bool {
+    let mut words = name.split_whitespace();
+    let Some(first) = words.next() else {
+        return true;
+    };
+    let last = words.next_back().unwrap_or(first);
+    let first = plain_word(first);
+    let last = plain_word(last);
+    NOT_A_PERSON_FIRST.contains(&first.as_str()) || NOT_A_PERSON_LAST.contains(&last.as_str())
+}
+
+/// Слово без знаков препинания и в нижнем регистре.
+fn plain_word(word: &str) -> String {
+    word.trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase()
+}
+
+/// Номер знака в строке по номеру байта.
+fn char_index(text: &str, byte: usize) -> usize {
+    text[..byte].chars().count()
+}
+
+/// Шаблон адреса почты — тот же, что у шаблона «Электронная почта».
+fn email_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(&format!("(?i){}", PiiPreset::Email.pattern())).expect("шаблон адреса почты")
+    })
+}
+
+/// Имя латиницей: имя и фамилия, между ними может стоять инициал.
+///
+/// `\p{Lu}\p{Ll}` отсекает «ABC» и «РФ», а внутри слова разрешена вторая
+/// заглавная (`McDonald`): иначе фамилии на две буквы терялись бы.
+fn latin_name_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        const WORD: &str = r"\p{Lu}\p{Ll}[\p{Ll}\p{Lu}]*(?:-\p{Lu}\p{Ll}[\p{Ll}\p{Lu}]*)*";
+        Regex::new(&format!(r"\b{WORD}(?:\s+\p{{Lu}}\.)?\s+{WORD}\b")).expect("шаблон имени")
+    })
+}
+
+/// Рамка в координатах экрана — из рамки в координатах страницы.
+fn display_zone(display: &PageDisplay, rect: Rect) -> RedactionZone {
+    let (ax, ay) = display.to_display(rect.x0, rect.y1);
+    let (bx, by) = display.to_display(rect.x1, rect.y0);
+    RedactionZone {
+        left: ax.min(bx),
+        top: ay.min(by),
+        width: (bx - ax).abs(),
+        height: (by - ay).abs(),
+    }
 }
 
 /// Находка второго прохода.
@@ -3488,9 +3825,9 @@ mod tests {
     fn carryover_tokens_take_names_from_hits_only() {
         let rect = BoxRect::from_rect(Rect::new(0.0, 0.0, 1.0, 1.0));
         let hits = vec![
-            RedactionHit { page: 1, preview: "Зайцева О.В.".into(), source: "ФИО".into(), rect },
-            RedactionHit { page: 1, preview: "Выделенная область".into(), source: "Вручную".into(), rect },
-            RedactionHit { page: 1, preview: "3890930789".into(), source: "ИНН".into(), rect },
+            RedactionHit { page: 1, preview: "Зайцева О.В.".into(), source: "ФИО".into(), rect, display: None },
+            RedactionHit { page: 1, preview: "Выделенная область".into(), source: "Вручную".into(), rect, display: None },
+            RedactionHit { page: 1, preview: "3890930789".into(), source: "ИНН".into(), rect, display: None },
         ];
         assert_eq!(carryover_tokens(&hits), vec!["Зайцева".to_string()]);
         assert_eq!(name_words("O.В.Зайцева"), vec!["Зайцева".to_string()]);

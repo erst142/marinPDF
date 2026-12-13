@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use lopdf::{dictionary, Document, Object, Stream};
 use marinpdf_lib::editor::lines;
 use marinpdf_lib::ops::{convert_to, layout_ai, typeset, SourceRef};
 use marinpdf_lib::{pdfium_engine, util};
@@ -75,6 +76,400 @@ const SAMPLE: &str = "Первая строка первого абзаца до
                       \n\
                       Третья строка второго абзаца документа.\n\
                       Четвёртая строка второго абзаца документа.";
+
+// ---------------------------------------------------------------------------
+// Таблица без рамок
+// ---------------------------------------------------------------------------
+
+/// Кегль таблицы: как в отчёте, где дефект и был виден.
+const TABLE_SIZE: f32 = 9.48;
+
+/// Левая граница каждого столбца таблицы. Столбцы выровнены по левому краю —
+/// иначе это не таблица, а набор строк.
+const TABLE_COLUMNS: [f32; 4] = [60.0, 100.0, 320.0, 380.0];
+
+/// Строки таблицы: номер, длинный текст, доля, индекс.
+///
+/// Во втором столбце больше четырёх слов: ячейкой считается только короткий
+/// текст, и такой столбец ячейкой не становится вовсе.
+const TABLE_ROWS: [[&str; 4]; 3] = [
+    ["1", "Handbook of the general practice", "0,058", "VAK, RINC"],
+    ["2", "Papers of the medical forum", "0,041", "VAK, RINC"],
+    ["3", "Bulletin of the regional medicine", "0,033", "Scopus"],
+];
+
+/// Страница с таблицей без рамок: слева номер, посреди длинный текст, справа
+/// два узких столбца.
+fn borderless_table_pdf(sandbox: &Sandbox) -> PathBuf {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let page_id = doc.new_object_id();
+    let content_id = doc.new_object_id();
+    let font_id = doc.new_object_id();
+
+    doc.objects.insert(
+        font_id,
+        dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding",
+        }
+        .into(),
+    );
+
+    let mut content = String::new();
+    for (index, row) in TABLE_ROWS.iter().enumerate() {
+        let y = 500.0 - index as f32 * 24.0;
+        for (column, x) in TABLE_COLUMNS.iter().enumerate() {
+            content.push_str(&format!(
+                "BT /F1 {} Tf {} {} Td ({}) Tj ET\n",
+                TABLE_SIZE, x, y, row[column]
+            ));
+        }
+    }
+
+    doc.objects.insert(
+        content_id,
+        Object::Stream(Stream::new(dictionary! {}, content.into_bytes())),
+    );
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => Object::Integer(1),
+        }
+        .into(),
+    );
+    doc.objects.insert(
+        page_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Integer(842),
+                Object::Integer(595),
+            ],
+            "Resources" => dictionary! {
+                "Font" => dictionary! {
+                    "F1" => font_id,
+                },
+            },
+            "Contents" => content_id,
+        }
+        .into(),
+    );
+    let catalog_id = doc.new_object_id();
+    doc.objects.insert(
+        catalog_id,
+        dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        }
+        .into(),
+    );
+    doc.trailer.set("Root", catalog_id);
+    let output = sandbox.path("table.pdf");
+    doc.save(&output).expect("сохранить страницу с таблицей");
+    output
+}
+
+/// Длинный столбец таблицы без рамок остаётся своим текстом.
+///
+/// Столбец, в котором больше четырёх слов, ячейкой не считается: короткий
+/// текст — это ячейка. Раньше слова такого столбца добирались до соседней
+/// ячейки — она получала текст двух столбцов сразу, и рамка редактора ложилась
+/// поверх соседних ячеек: текст съезжал.
+#[test]
+fn a_long_column_of_a_borderless_table_stays_in_its_place() {
+    let sandbox = Sandbox::new("frames-table");
+    let pdf = borderless_table_pdf(&sandbox);
+    let frames = lines::list_frames(&source(&pdf), 1).expect("рамки страницы");
+    for frame in &frames.frames {
+        println!(
+            "рамка {} {:?} bbox=({:.1}, {:.1}, {:.1} × {:.1}) text={:?}",
+            frame.id,
+            frame.kind,
+            frame.bbox.left,
+            frame.bbox.top,
+            frame.bbox.width,
+            frame.bbox.height,
+            frame.text
+        );
+    }
+    assert!(!frames.frames.is_empty(), "рамок на странице нет");
+
+    // Текст рамки — это текст одной ячейки: своего столбца и своей строки.
+    // Текст, собранный из двух столбцов, в рамку не попадает никогда.
+    let expected: Vec<String> = TABLE_ROWS
+        .iter()
+        .flat_map(|row| row.iter().map(|text| squeeze(text)))
+        .collect();
+    for frame in &frames.frames {
+        let text = squeeze(&frame.text);
+        if text.is_empty() {
+            continue;
+        }
+        assert!(
+            expected.contains(&text),
+            "рамка собрала текст разных столбцов: {:?}",
+            frame.text
+        );
+    }
+
+    // И весь текст таблицы на месте: ни одна ячейка не потерялась.
+    for text in &expected {
+        assert!(
+            frames
+                .frames
+                .iter()
+                .any(|frame| squeeze(&frame.text) == *text),
+            "текст «{text}» не найден среди рамок"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Таблица, нарисованная линиями
+// ---------------------------------------------------------------------------
+
+/// Сетка таблицы: вертикали и горизонтали в пунктах страницы.
+const RULED_VERTICALS: [f32; 4] = [60.0, 200.0, 320.0, 440.0];
+const RULED_HORIZONTALS: [f32; 4] = [500.0, 460.0, 420.0, 380.0];
+
+/// Ячейки таблицы: две строки текста в каждой.
+///
+/// Строк у таблицы три: коридор между столбцами подтверждается тремя
+/// строками (MIN_SUPPORT в ops::columns), и на двух строках текст соседних
+/// ячеек слился бы в одну строку текстового слоя.
+const RULED_CELLS: [[&str; 2]; 9] = [
+    ["First", "text"],
+    ["Second", "text"],
+    ["Third", "text"],
+    ["Fourth", "text"],
+    ["Fifth", "text"],
+    ["Sixth", "text"],
+    ["Seventh", "text"],
+    ["Eighth", "text"],
+    ["Ninth", "text"],
+];
+
+/// Страница с таблицей, нарисованной линиями: границы — тонкие полосы, а не
+/// заливки.
+///
+/// `gap` — зазор, с которым боковые линии не достают до горизонталей: так
+/// границу ячейки рисуют, и линии таблицы не достают друг до друга.
+fn ruled_table_pdf(sandbox: &Sandbox, gap: f32) -> PathBuf {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let page_id = doc.new_object_id();
+    let content_id = doc.new_object_id();
+    let font_id = doc.new_object_id();
+
+    doc.objects.insert(
+        font_id,
+        dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding",
+        }
+        .into(),
+    );
+
+    let mut content = String::new();
+    // Вертикали и горизонтали — заливки в полпункта: так границу рисует
+    // настоящий редактор, и заливок-подложек у таблицы нет вовсе.
+    //
+    // Боковые линии идут по строкам и не достают до горизонталей на зазор:
+    // так границу ячейки рисуют, и линии таблицы не достают друг до друга.
+    for row in 0..RULED_HORIZONTALS.len() - 1 {
+        let bottom = RULED_HORIZONTALS[RULED_HORIZONTALS.len() - 1 - row];
+        let top = RULED_HORIZONTALS[RULED_HORIZONTALS.len() - 2 - row];
+        for x in RULED_VERTICALS {
+            content.push_str(&format!(
+                "{} {} 0.5 {} re f\n",
+                x - 0.25,
+                bottom + 0.25,
+                top - gap - bottom - 0.25
+            ));
+        }
+    }
+    for y in RULED_HORIZONTALS {
+        content.push_str(&format!(
+            "{} {} 380 0.5 re f\n",
+            RULED_VERTICALS[0] - 0.25,
+            y - 0.25
+        ));
+    }
+    // Текст: по две строки в каждой ячейке.
+    for (index, cell) in RULED_CELLS.iter().enumerate() {
+        let column = index % 3;
+        let row = index / 3;
+        let x = RULED_VERTICALS[column] + 10.0;
+        let y = RULED_HORIZONTALS[row] - 8.0;
+        content.push_str(&format!(
+            "BT /F1 {TABLE_SIZE} Tf {x} {y} Td ({}) Tj ET\n",
+            cell[0]
+        ));
+        content.push_str(&format!(
+            "BT /F1 {TABLE_SIZE} Tf {x} {} Td ({}) Tj ET\n",
+            y - 12.0,
+            cell[1]
+        ));
+    }
+
+    doc.objects.insert(
+        content_id,
+        Object::Stream(Stream::new(dictionary! {}, content.into_bytes())),
+    );
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => Object::Integer(1),
+        }
+        .into(),
+    );
+    doc.objects.insert(
+        page_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Integer(842),
+                Object::Integer(595),
+            ],
+            "Resources" => dictionary! {
+                "Font" => dictionary! {
+                    "F1" => font_id,
+                },
+            },
+            "Contents" => content_id,
+        }
+        .into(),
+    );
+    let catalog_id = doc.new_object_id();
+    doc.objects.insert(
+        catalog_id,
+        dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        }
+        .into(),
+    );
+    doc.trailer.set("Root", catalog_id);
+    let output = sandbox.path("ruled.pdf");
+    doc.save(&output).expect("сохранить страницу с таблицей на линиях");
+    output
+}
+
+/// Таблица, нарисованная линиями, читается ячейками, а не строками.
+///
+/// Границы такой таблицы — тонкие полосы, а не заливки: по заливкам её не
+/// видно вовсе, строки её ячеек склеивались в абзацы по колонке страницы, и
+/// каждая строка ячейки становилась своей рамкой. Редактор читал таблицу
+/// построчно, а человек ждал ячейку целиком.
+#[test]
+fn a_table_drawn_with_lines_is_read_by_cells() {
+    let sandbox = Sandbox::new("frames-ruled");
+    let pdf = ruled_table_pdf(&sandbox, 0.0);
+    let frames = lines::list_frames(&source(&pdf), 1).expect("рамки страницы");
+    for frame in &frames.frames {
+        println!(
+            "рамка {} {:?} строк={} bbox=({:.1}, {:.1}, {:.1} × {:.1}) text={:?}",
+            frame.id,
+            frame.kind,
+            frame.lines,
+            frame.bbox.left,
+            frame.bbox.top,
+            frame.bbox.width,
+            frame.bbox.height,
+            frame.text
+        );
+    }
+
+    // Ячейка — одна рамка, и обе её строки в ней.
+    let cells: Vec<_> = frames
+        .frames
+        .iter()
+        .filter(|frame| format!("{:?}", frame.kind) == "TableCell")
+        .collect();
+    assert_eq!(
+        cells.len(),
+        RULED_CELLS.len(),
+        "ячеек таблицы должно быть {}, а получилось: {:?}",
+        RULED_CELLS.len(),
+        cells.iter().map(|frame| &frame.text).collect::<Vec<_>>()
+    );
+    for cell in RULED_CELLS.iter() {
+        let expected = squeeze(&format!("{}{}", cell[0], cell[1]));
+        let found = cells.iter().find(|frame| squeeze(&frame.text) == expected);
+        let frame = found.unwrap_or_else(|| {
+            let got: Vec<String> = cells.iter().map(|frame| squeeze(&frame.text)).collect();
+            panic!(
+                "текст ячейки «{expected}» не попал ни в одну рамку: {got:?}"
+            )
+        });
+        assert_eq!(
+            frame.lines, 2,
+            "в рамке ячейки не обе строки: {:?}",
+            frame.text
+        );
+    }
+
+    // Строка ячейки не должна болтаться отдельным абзацем: иначе редактор
+    // читает таблицу построчно, а человек видит не ячейку, а строки.
+    for frame in &frames.frames {
+        if format!("{:?}", frame.kind) != "Paragraph" {
+            continue;
+        }
+        assert!(
+            frame.text.trim().is_empty(),
+            "в абзаце остался текст ячейки: {:?}",
+            frame.text
+        );
+    }
+}
+
+/// Таблица, границы которой не достают друг до друга, читается ячейками.
+///
+/// Границу ячейки рисуют с зазором: боковые линии не доходят до горизонталей
+/// на пару пунктов. Без допуска на зазор линии не считались пересекающимися,
+/// таблица распадалась на половины, и строки её ячеек снова читались по
+/// частям — человек видел не ячейку, а отдельные строки.
+#[test]
+fn a_table_whose_borders_do_not_meet_is_read_by_cells() {
+    let sandbox = Sandbox::new("frames-ruled-gap");
+    let pdf = ruled_table_pdf(&sandbox, 3.0);
+    let frames = lines::list_frames(&source(&pdf), 1).expect("рамки страницы");
+    let cells: Vec<_> = frames
+        .frames
+        .iter()
+        .filter(|frame| format!("{:?}", frame.kind) == "TableCell")
+        .collect();
+    assert_eq!(
+        cells.len(),
+        RULED_CELLS.len(),
+        "ячеек таблицы должно быть {}, а получилось: {:?}",
+        RULED_CELLS.len(),
+        cells.iter().map(|frame| &frame.text).collect::<Vec<_>>()
+    );
+    for cell in RULED_CELLS.iter() {
+        let expected = squeeze(&format!("{}{}", cell[0], cell[1]));
+        assert!(
+            cells.iter().any(|frame| squeeze(&frame.text) == expected),
+            "текст ячейки «{expected}» не попал ни в одну рамку: {:?}",
+            cells.iter().map(|frame| &frame.text).collect::<Vec<_>>()
+        );
+    }
+}
 
 /// Где ядро ждёт файл модели и нашёлся ли он.
 #[test]

@@ -139,6 +139,7 @@ import type {
   PageLinkBox,
   PageTextLayer,
   QrCodeHit,
+  RedactionHit,
   SearchHit,
   TableCellRef,
   TextWordBox,
@@ -551,6 +552,26 @@ function sameRegions(left: Map<number, BoxRect>, right: Map<number, BoxRect>): b
 // Слой разметки
 // ---------------------------------------------------------------------------
 
+/**
+ * Минимальная толщина линии, в пунктах.
+ *
+ * Та же планка, что в ядре (`ops::annotate`: `item.width.max(0.2)`): линия
+ * тоньше в файле не видна, и на экране её тоже быть не должно.
+ */
+const MIN_STROKE_PT = 0.2;
+
+/**
+ * Толщина линии на экране — в пикселях.
+ *
+ * Ядро обводит фигуру по центру пути, и толщина там в пунктах. На экране
+ * должно быть то же самое: иначе фигура на листе и в файле разойдутся, а
+ * человек это видит сразу — как только страница перерисуется по записанному
+ * файлу.
+ */
+function strokeWidth(width: number, scale: number): number {
+  return Math.max(MIN_STROKE_PT, width) * scale;
+}
+
 /** Разметка в пиксельных координатах поверх картинки страницы. */
 function MarkupShapes({ items, scale }: { items: MarkupItem[]; scale: number }) {
   return (
@@ -569,7 +590,7 @@ function MarkupShapes({ items, scale }: { items: MarkupItem[]; scale: number }) 
                   points={stroke.map((p) => `${p.x * scale},${p.y * scale}`).join(' ')}
                   fill="none"
                   stroke={item.color}
-                  strokeWidth={Math.max(1, item.width * scale)}
+                  strokeWidth={strokeWidth(item.width, scale)}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
@@ -579,30 +600,53 @@ function MarkupShapes({ items, scale }: { items: MarkupItem[]; scale: number }) 
         }
 
         if (item.kind === 'rect' || item.kind === 'ellipse') {
-          // Контур и заливка — разные цвета, и заливка может быть прозрачной.
-          // Линия идёт по границе рамки, а не внутрь неё: так её рисует и ядро,
-          // иначе толстая фигура на экране оказалась бы меньше, чем в файле.
-          const stroke = Math.max(1, item.width * scale);
-          const half = stroke / 2;
+          // Геометрия — как в файле.
+          //
+          // Ядро рисует фигуру оператором `S`: обводка идёт по центру пути,
+          // половина её толщины уходит наружу, половина — внутрь, а заливка
+          // лежит на самом прямоугольнике. Раньше здесь стоял `div` с рамкой:
+          // рамка в CSS рисуется снаружи содержимого, и фигура на экране
+          // выходила на толщину линии шире, чем в файле, а заливка сдвигалась
+          // на пол-толщины. Как только страница перерисовывалась по
+          // записанному файлу, фигура ещё и уменьшалась на глаз, а край
+          // размывался о две несовпавшие копии.
+          //
+          // SVG рисует обводку по центру пути — ровно как PDF.
+          const fill = isTransparent(item.fill) ? 'none' : item.fill;
+          const stroke = isTransparent(item.color) ? 'none' : item.color;
           return (
-            <div key={item.id}>
-              {item.rects.map((rect, index) => (
-                <div
-                  key={index}
-                  className="pointer-events-none absolute"
-                  style={{
-                    left: rect.left * scale - half,
-                    top: rect.top * scale - half,
-                    width: rect.width * scale,
-                    height: rect.height * scale,
-                    boxSizing: 'content-box',
-                    border: `${stroke}px solid ${item.color}`,
-                    background: isTransparent(item.fill) ? 'transparent' : item.fill,
-                    borderRadius: item.kind === 'ellipse' ? '50%' : 0,
-                  }}
-                />
-              ))}
-            </div>
+            <svg
+              key={item.id}
+              className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+              aria-hidden
+            >
+              {item.rects.map((rect, index) =>
+                item.kind === 'ellipse' ? (
+                  <ellipse
+                    key={index}
+                    cx={rect.left * scale + (rect.width * scale) / 2}
+                    cy={rect.top * scale + (rect.height * scale) / 2}
+                    rx={(rect.width * scale) / 2}
+                    ry={(rect.height * scale) / 2}
+                    fill={fill}
+                    stroke={stroke}
+                    strokeWidth={strokeWidth(item.width, scale)}
+                    strokeLinejoin="round"
+                  />
+                ) : (
+                  <rect
+                    key={index}
+                    x={rect.left * scale}
+                    y={rect.top * scale}
+                    width={rect.width * scale}
+                    height={rect.height * scale}
+                    fill={fill}
+                    stroke={stroke}
+                    strokeWidth={strokeWidth(item.width, scale)}
+                  />
+                ),
+              )}
+            </svg>
           );
         }
 
@@ -966,6 +1010,47 @@ const SearchLayer = memo(function SearchLayer({
             }}
           />
         )),
+      )}
+    </div>
+  );
+});
+
+/**
+ * Находки скрытия данных: что предпросмотр нашёл под удаление.
+ *
+ * Рамки приходят из ядра — там же, где ищется текст, — поэтому подсветка
+ * ложится на напечатанное, а не рядом с ним.
+ *
+ * Слой **не перехватывает мышь**: указатель должен остаться в текстовом
+ * слое, иначе выделение текста перестаёт работать. И лежит он под текстом:
+ * в текстовом слое буквы прозрачные, и подсветка видна сквозь них.
+ */
+const RedactionLayer = memo(function RedactionLayer({
+  hits,
+  widthPt,
+  heightPt,
+}: {
+  hits: RedactionHit[];
+  widthPt: number;
+  heightPt: number;
+}) {
+  const width = Math.max(widthPt, 1);
+  const height = Math.max(heightPt, 1);
+  return (
+    <div className="pointer-events-none absolute inset-0 z-[1]" aria-hidden="true">
+      {hits.map((hit, index) =>
+        hit.display ? (
+          <div
+            key={index}
+            className="mp-redaction absolute rounded-[2px]"
+            style={{
+              left: `${(hit.display.left / width) * 100}%`,
+              top: `${(hit.display.top / height) * 100}%`,
+              width: `${(hit.display.width / width) * 100}%`,
+              height: `${(hit.display.height / height) * 100}%`,
+            }}
+          />
+        ) : null,
       )}
     </div>
   );
@@ -1596,6 +1681,7 @@ const PageSlot = memo(function PageSlot({
   onSnapshotChange,
   registerRef,
   search,
+  redactions,
   sharpUrl,
   sharpRect,
   documentKey,
@@ -1668,6 +1754,12 @@ const PageSlot = memo(function PageSlot({
    * `null` — поиск не дал находок на этом листе (или поиска не было вовсе).
    */
   search: { hits: SearchHit[]; active: number } | null;
+  /**
+   * Находки скрытия данных на этой странице.
+   *
+   * `null` — предпросмотр на этом листе ничего не нашёл.
+   */
+  redactions: RedactionHit[] | null;
 }) {
    const { t } = useLang();
   // Обработчик «картинка показалась» — один на страницу и не меняется: иначе
@@ -1954,6 +2046,15 @@ const PageSlot = memo(function PageSlot({
         <SearchLayer
           hits={search.hits}
           active={search.active}
+          widthPt={box.widthPt}
+          heightPt={box.heightPt}
+        />
+      )}
+
+      {/* Что найдено под скрытие: тем же порядком, что и подсветка поиска. */}
+      {redactions && redactions.length > 0 && (
+        <RedactionLayer
+          hits={redactions}
           widthPt={box.widthPt}
           heightPt={box.heightPt}
         />
@@ -2468,6 +2569,21 @@ export function PageView({ doc }: { doc: OpenDocument }) {
     return byPage;
   }, [view.searchHits, view.searchCursor]);
 
+  // Находки скрытия данных — по страницам, как и найденное: на экране листов
+  // несколько, а находок бывает много.
+  const redactionsByPage = useMemo(() => {
+    const byPage = new Map<number, RedactionHit[]>();
+    for (const hit of view.redactionHits) {
+      // Находка без экранной рамки — значение поля формы: оно лежит в
+      // словаре документа, а не на листе, и показать его негде.
+      if (!hit.display) continue;
+      const list = byPage.get(hit.page);
+      if (list) list.push(hit);
+      else byPage.set(hit.page, [hit]);
+    }
+    return byPage;
+  }, [view.redactionHits]);
+
   // Смена файла обнуляет кэш текстового слоя: содержимое страниц теперь другое.
   //
   // Картинок это не касается — их адреса сменились вместе с пропуском, и
@@ -2877,7 +2993,7 @@ export function PageView({ doc }: { doc: OpenDocument }) {
       const address = value.trim();
       if (!/^(https?:\/\/|mailto:)/i.test(address)) {
         notify({
-          kind: 'info',
+          kind: 'error',
           title: t('viewer.notALink'),
           detail: address,
         });
@@ -3590,13 +3706,19 @@ export function PageView({ doc }: { doc: OpenDocument }) {
     }
 
     if (view.tool === 'note') {
-      // Щелчок без протяжки — маленькая пометка в точке: примечание ставят и
-      // там, где обводить нечего.
+      // Протяжка — примечание к области, щелчок — к точке: примечание ставят
+      // и там, где обводить нечего. Область идёт отдельной аннотацией
+      // (`/Square`), а не подсветкой: подсветка сделана для текста, и на
+      // скане её не видно.
       const drawn = rect.width > 8 && rect.height > 8;
       const anchor = drawn
         ? rect
         : { left: rect.left - 8, top: rect.top - 8, width: 16, height: 16 };
-      view.setReviewDraft({ page: finished.page, kind: 'text', rects: [anchor] });
+      view.setReviewDraft({
+        page: finished.page,
+        kind: drawn ? 'area' : 'text',
+        rects: [anchor],
+      });
       return;
     }
 
@@ -3664,7 +3786,9 @@ export function PageView({ doc }: { doc: OpenDocument }) {
   const followLink = useCallback(
     (link: PageLinkBox) => {
       if (link.target.kind === 'page') {
-        view.requestScroll(link.target.page);
+        // Назначение может указывать и на конкретное место страницы: без точки
+        // открылась бы страница с начала, и место пришлось бы искать самому.
+        view.requestScroll(link.target.page, link.target.top ?? undefined);
         return;
       }
       api.openLink(link.target.uri).catch((error: unknown) =>
@@ -3848,7 +3972,7 @@ export function PageView({ doc }: { doc: OpenDocument }) {
             onSelect: () => {
               if (!highlightSelection('highlight')) {
                 notify({
-                  kind: 'info',
+                  kind: 'error',
                   title: t('viewer.highlightFailed'),
                   detail: t('viewer.highlightNeedsText'),
                 });
@@ -3863,7 +3987,7 @@ export function PageView({ doc }: { doc: OpenDocument }) {
             onSelect: () => {
               highlightSelection('redact');
               notify({
-                kind: 'info',
+                kind: 'success',
                 title: t('viewer.areaMarked'),
                 detail: t('viewer.applyRedactionHint'),
               });
@@ -4092,6 +4216,7 @@ export function PageView({ doc }: { doc: OpenDocument }) {
                 onSnapshotChange={setSnapshotDraft}
                 registerRef={registerRef}
                 search={searchByPage.get(box.number) ?? null}
+                redactions={redactionsByPage.get(box.number) ?? null}
               />
             );
           })}

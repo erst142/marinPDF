@@ -683,7 +683,7 @@ export function CropTool({ onClose }: ToolProps) {
       const mine = boxes.find((box) => box.page === page.number) ?? boxes[0];
       if (!mine || !boxes.some((box) => box.found)) {
         notify({
-          kind: 'info',
+          kind: 'error',
           title: t('tools.edit.contentNotFoundTitle'),
           detail: t('tools.edit.contentNotFoundDetail'),
         });

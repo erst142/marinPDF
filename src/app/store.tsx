@@ -20,7 +20,7 @@ import {
 } from 'react';
 
 import * as api from '../api/client';
-import { invalidatePages } from '../api/pages';
+import { invalidatePages } from '../api/revision';
 import { CoreFailure } from '../api/client';
 import type {
   BookExternalResource,
@@ -159,10 +159,11 @@ export interface OpenDocument {
 export interface Notice {
   id: string;
   /**
-   * Вид сообщения.
+   * Вид сообщения — по смыслу результата.
    *
-   * `warning` — не ошибка, но человек обязан знать: так помечаются замечания к
-   * разбору книги, где часть оформления могла потеряться.
+   * `success` — получилось (зелёный), `error` — не получилось (красный),
+   * `warning` — получилось, но с оговоркой (жёлтый), `info` — заметка без
+   * результата (нейтральный), `progress` — работа идёт.
    */
   kind: 'success' | 'error' | 'info' | 'warning' | 'progress';
   title: string;
@@ -769,7 +770,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         });
         if (failure?.needsPassword) {
           notify({
-            kind: 'info',
+            kind: 'error',
             title: t('app.store.password.title'),
             detail: t('app.store.password.detail'),
           });
@@ -854,7 +855,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   dismiss(`convert-${id}`);
                   if (fetched.failed.length > 0) {
                     notify({
-                      kind: 'info',
+                      kind: 'error',
                       title: t('app.store.images.failed', { count: fetched.failed.length }),
                       detail: fetched.failed
                         .slice(0, 3)

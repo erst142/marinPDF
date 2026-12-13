@@ -182,7 +182,9 @@ function DraftComposer({ boxes, scale }: { boxes: SheetBox[]; scale: number }) {
           key={index}
           className={clsx(
             'pointer-events-none absolute z-20',
-            draft.kind === 'text' ? 'bg-warning/40' : 'border-2 border-dashed border-danger-line',
+            // Черновик примечания жёлтый, как и само примечание: человек
+            // должен видеть на листе то же, что увидит в файле.
+            draft.kind === 'text' ? 'bg-warning/40' : 'border-2 border-dashed border-warning',
           )}
           style={{
             left: box.left + rect.left * scale,

@@ -776,7 +776,7 @@ export function DocumentScannerTool({ onClose }: ToolProps) {
         update(page.id, { analysis, quad: analysis.boundary.quad });
         if (!analysis.boundary.detected) {
           notify({
-            kind: 'info',
+            kind: 'error',
             title: t("dialogs.docScanner.edgesNotFound"),
             detail:
               analysis.boundary.note ??
@@ -1152,7 +1152,7 @@ export function DocumentScannerTool({ onClose }: ToolProps) {
         const quarters = ((orientation.quarters % 4) + 4) % 4;
         if (quarters === 0) {
           notify({
-            kind: 'info',
+            kind: 'success',
             title: t("dialogs.docScanner.orientationOk"),
             detail: orientation.note ?? t("dialogs.docScanner.noRotation"),
           });
@@ -1160,7 +1160,7 @@ export function DocumentScannerTool({ onClose }: ToolProps) {
         }
         update(page.id, { rotation: (page.rotation + quarters) % 4 });
         if (!orientation.confident && orientation.note) {
-          notify({ kind: 'info', title: t("dialogs.docScanner.rotationUncertain"), detail: orientation.note });
+          notify({ kind: 'warning', title: t("dialogs.docScanner.rotationUncertain"), detail: orientation.note });
         }
       } catch (error) {
         notify({
@@ -1203,7 +1203,7 @@ export function DocumentScannerTool({ onClose }: ToolProps) {
       return;
     }
     notify({
-      kind: 'info',
+      kind: 'warning',
       title: t("dialogs.docScanner.unsavedTitle"),
       detail:
         t("dialogs.docScanner.unsavedBody"),

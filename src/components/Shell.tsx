@@ -8,7 +8,7 @@
  */
 
 import clsx from 'clsx';
-import { AlertTriangle, Check, FolderSearch, Info, X } from 'lucide-react';
+import { AlertTriangle, Check, CircleX, FolderSearch, Info, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 
 import { revealFile } from '../app/desktop';
@@ -102,27 +102,34 @@ function NoticeCard({
     return () => window.clearTimeout(timer);
   }, [lifetime, paused, dismiss]);
 
+  // Рамка и значок несут один смысл: получилось — зелёный, не получилось —
+  // красный, с оговоркой — жёлтый, заметка без результата — нейтральный.
+  //
+  // Акцент для этого не годится: на машине с красным акцентом Windows обычная
+  // заметка выглядит как ошибка, и человек не понимает, что произошло.
   const tone = {
     success: 'border-success-line bg-success-soft',
     error: 'border-danger-line bg-danger-soft',
-    info: 'border-accent-line bg-accent-soft',
     warning: 'border-warning-line bg-warning-soft',
+    info: 'border-line-mid bg-base/95',
     progress: 'border-line-mid bg-base/95',
   }[notice.kind];
 
-  // Значок несёт тот же смысл, что и рамка: успех — зелёный, ошибка —
-  // красный, сообщение — акцентный. Иначе цвет рамки приходится угадывать.
   const iconTone = {
     success: 'text-success-fg',
     error: 'text-danger-fg',
-    info: 'text-accent-soft-fg',
     warning: 'text-warning-fg',
+    info: 'text-muted',
     progress: 'text-muted',
   }[notice.kind];
 
+  // Форма значка различает тон, а цвет — смысл: ошибка это крест в круге,
+  // предупреждение — треугольник. Когда-то у обоих был треугольник, и
+  // жёлтое с красным различались только цветом — на выцветшем экране
+  // или при печати это было неразличимо.
   const Icon = {
     success: Check,
-    error: AlertTriangle,
+    error: CircleX,
     info: Info,
     warning: AlertTriangle,
     progress: Spinner,

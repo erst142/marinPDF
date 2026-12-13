@@ -33,6 +33,20 @@ pub struct Fill {
     pub color: Rgb,
 }
 
+/// Что нарисовано на странице: заливки и линейки.
+///
+/// Линейки — тонкие длинные полосы: нарисованные границы таблиц. Заливок у
+/// такой таблицы нет вовсе, и по одним заливкам её не видно: строки её ячеек
+/// склеиваются в абзацы по колонке страницы, и каждая строка ячейки
+/// становится своей рамкой.
+#[derive(Debug, Default)]
+pub struct Painted {
+    /// Заливки прямоугольников: по ним ищутся ячейки таблиц и плашки.
+    pub fills: Vec<Fill>,
+    /// Тонкие длинные полосы — границы таблиц и подчёркивания.
+    pub rulings: Vec<Rect>,
+}
+
 /// Что за регион.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionKind {
@@ -69,12 +83,21 @@ pub struct Region {
 
 /// Сторона тоньше этого — линейка, а не ячейка.
 const RULING: f32 = 2.5;
-/// Длина линейки, с которой она считается границей таблицы.
-const MIN_RULING: f32 = 18.0;
-/// Допуск, с которым близкие линейки схлопываются в одну границу.
-const RULING_TOLERANCE: f32 = 3.0;
-/// Меньше этого числа ячеек сетка таблицей не считается.
-const MIN_GRID_CELLS: usize = 3;
+/// Длина линейки, с которой она считается границей: короткая полоска у края
+/// ячейки — штрих, а не сама граница.
+const RULE_LENGTH: f32 = 18.0;
+/// Допуск, с которым две линейки считаются одной границей: двойная линия и
+/// обводка ячейки дают по две-три полосы на одну границу.
+const RULE_CLUSTER: f32 = 3.0;
+/// Зазор между отрезками одной линии: край ячейки рисуют с отступом от линии,
+/// и отрезки одного края рядом — одна граница.
+const RULE_GAP: f32 = 5.0;
+/// Допуск, с которым линейки считаются пересекающимися: границу ячейки рисуют
+/// с зазором, и линии таблицы не достают друг до друга. Зазор бывает и в
+/// несколько пунктов — внешняя линия таблицы на два-три пункта не доходит до
+/// боковых, и без этого допуска таблица распадалась на две половины: верхняя
+/// строка оставалась без ячеек, а строки ячеек читались по частям.
+const CROSS_TOLERANCE: f32 = 4.0;
 /// Полоса: широкая и низкая заливка — шапка таблицы или разделитель.
 const BAND_MIN_WIDTH: f32 = 30.0;
 const BAND_MAX_HEIGHT: f32 = 12.0;
@@ -435,14 +458,35 @@ fn paint_fill(state: &State, path: &Path, out: &mut Vec<Fill>) {
     }
 }
 
-/// Читает поток и собирает заливки. Формы ('Do') разбираются после потока:
-/// их состояние на момент вызова запоминается.
+/// Тонкая длинная полоса — линейка: граница таблицы или подчёркивание.
+///
+/// Заливка линейки — прямоугольник, и берётся только он; обводка — линия без
+/// площади, и у неё берётся габарит пути.
+fn ruling_of(path: &Path, ctm: Matrix, filled: bool) -> Option<Rect> {
+    let rect = path.device_box(ctm)?;
+    let (width, height) = (rect.width(), rect.height());
+    let thin = (width <= RULING && height >= RULE_LENGTH)
+        || (height <= RULING && width >= RULE_LENGTH);
+    if !thin {
+        return None;
+    }
+    if filled {
+        let area = width * height;
+        if area <= 0.0 || path.device_area(ctm) < area * RECT_SHARE {
+            return None;
+        }
+    }
+    Some(rect)
+}
+
+/// Читает поток и собирает заливки и линейки. Формы ('Do') разбираются после
+/// потока: их состояние на момент вызова запоминается.
 fn scan_stream(
     doc: &Document,
     bytes: &[u8],
     resources: &[Dictionary],
     start: State,
-    out: &mut Vec<Fill>,
+    out: &mut Painted,
     depth: u32,
 ) -> AppResult<()> {
     let mut state = start;
@@ -513,8 +557,16 @@ fn scan_stream(
                         });
                     }
                 }
-                if matches!(operator, "f" | "F" | "f*" | "B" | "B*" | "b" | "b*") {
-                    paint_fill(&state, &path, out);
+                let filled = matches!(operator, "f" | "F" | "f*" | "B" | "B*" | "b" | "b*");
+                if filled {
+                    paint_fill(&state, &path, &mut out.fills);
+                }
+                // Границы таблиц рисуют и заливкой, и обводкой; и то и другое —
+                // линейка, если полоса тонкая и длинная.
+                if filled || matches!(operator, "S" | "s") {
+                    if let Some(rect) = ruling_of(&path, state.ctm, filled) {
+                        out.rulings.push(rect);
+                    }
                 }
                 path.clear();
             }
@@ -578,20 +630,26 @@ fn scan_stream(
 /// Заливки страницы. Поток, который не читается, регионов не даёт вовсе:
 /// по недочитанному потоку таблицу не опознать, а ломать перевод нельзя.
 pub fn page_fills(doc: &Document, page_id: ObjectId) -> Vec<Fill> {
+    page_painted(doc, page_id).fills
+}
+
+/// Заливки и линейки страницы: по заливкам ищутся ячейки таблиц и плашки, по
+/// линейкам — таблица, нарисованная линиями.
+pub fn page_painted(doc: &Document, page_id: ObjectId) -> Painted {
     let Ok(raw) = content::read_raw(doc, page_id) else {
-        return Vec::new();
+        return Painted::default();
     };
     let resources = vec![pdfdoc::effective_resources(doc, page_id)];
-    let mut fills = Vec::new();
+    let mut out = Painted::default();
     let start = State {
         ctm: Matrix::IDENTITY,
         clip: None,
         fill: Rgb::default(),
     };
-    if scan_stream(doc, &raw.bytes, &resources, start, &mut fills, 0).is_err() {
-        return Vec::new();
+    if scan_stream(doc, &raw.bytes, &resources, start, &mut out, 0).is_err() {
+        return Painted::default();
     }
-    fills
+    out
 }
 
 /// Регионы страницы: таблицы и плашки.
@@ -1036,76 +1094,6 @@ pub fn detect_ruled_grid_cells(
     tables
 }
 
-/// Линейки страницы: границы таблиц, нарисованные заливкой.
-///
-/// Word рисует границы таблиц не обводкой, а узкими прямоугольниками: среди
-/// заливок они есть, а в список регионов не идут — там отбрасываются как
-/// линейки. Здесь они собираются обратно: по ним строится сетка ячеек.
-///
-/// Возвращает вертикали и горизонтали, схлопнутые по близости: двойная
-/// линия и обводка ячейки дают по две-три заливки на одну границу.
-pub fn fill_rulings(fills: &[Fill]) -> (Vec<f32>, Vec<f32>) {
-    let (mut verticals, mut horizontals) = (Vec::new(), Vec::new());
-    for fill in fills {
-        let (w, h) = (fill.rect.width(), fill.rect.height());
-        if h <= RULING && w >= MIN_RULING {
-            horizontals.push((fill.rect.y0 + fill.rect.y1) / 2.0);
-        } else if w <= RULING && h >= MIN_RULING {
-            verticals.push((fill.rect.x0 + fill.rect.x1) / 2.0);
-        }
-    }
-    (
-        mean_cluster(verticals, RULING_TOLERANCE),
-        mean_cluster(horizontals, RULING_TOLERANCE),
-    )
-}
-
-/// Схлопывает близкие координаты в одну, средней по ним.
-fn mean_cluster(mut values: Vec<f32>, tolerance: f32) -> Vec<f32> {
-    values.sort_by(f32::total_cmp);
-    let mut out: Vec<f32> = Vec::new();
-    for value in values {
-        match out.last_mut() {
-            Some(last) if (value - *last).abs() <= tolerance => *last = (*last + value) / 2.0,
-            _ => out.push(value),
-        }
-    }
-    out
-}
-
-/// Таблицы, пригодные для рамок редактора.
-///
-/// Детектор по линейкам находит и настоящие таблицы, и мусор: обрывки сетки
-/// от рамок и подчёркиваний. Таблица годится, если в ней есть сетка — не
-/// меньше двух строк и двух столбцов — и не меньше трёх ячеек с текстом.
-/// Трёх, а не четырёх: пустые ячейки таблицы детектор не видит, и угол
-/// таблицы из трёх ячеек — обычное дело.
-///
-/// Таблица, вписанная в другую, — подсетка того же стола: Word рисует
-/// границы ячеек дважды, и сетка распадается на вложенные. Остаётся одна.
-pub fn frame_tables(tables: &[TableRegion]) -> Vec<TableRegion> {
-    let mut kept: Vec<&TableRegion> = tables
-        .iter()
-        .filter(|table| {
-            let rows: HashSet<usize> = table.cells.iter().map(|cell| cell.row).collect();
-            let cols: HashSet<usize> = table.cells.iter().map(|cell| cell.col).collect();
-            table.cells.len() >= MIN_GRID_CELLS && rows.len() >= 2 && cols.len() >= 2
-        })
-        .collect();
-    if let Some(largest) = kept.iter().max_by_key(|table| table.cells.len()).copied() {
-        let bbox = largest.bbox;
-        kept.retain(|table| std::ptr::eq(*table, largest) || !overlaps(table.bbox, bbox));
-    }
-    kept.into_iter().cloned().collect()
-}
-
-/// Пересекаются ли прямоугольники по площади.
-fn overlaps(a: Rect, b: Rect) -> bool {
-    let width = (a.x1.min(b.x1) - a.x0.max(b.x0)).max(0.0);
-    let height = (a.y1.min(b.y1) - a.y0.max(b.y0)).max(0.0);
-    width * height > 0.01
-}
-
 /// Полоса, в которую попадает координата: между соседними линиями.
 fn band_of(lines: &[f32], value: f32) -> Option<usize> {
     if lines.len() < 2 {
@@ -1116,6 +1104,203 @@ fn band_of(lines: &[f32], value: f32) -> Option<usize> {
         return None;
     }
     Some(index - 1)
+}
+
+/// Линия сетки: положение и размах.
+#[derive(Debug, Clone, Copy)]
+struct Axis {
+    /// Положение: x у вертикали, y у горизонтали.
+    at: f32,
+    /// Размах по другой оси: от и до.
+    from: f32,
+    to: f32,
+}
+
+/// Вертикали и горизонтали страницы: линейки, собранные в линии.
+///
+/// Отрезки одного края ячейки рядом — одна линия: и размах её берётся их
+/// объединением, и пересечения считаются с ней, а не с каждым отрезком.
+fn ruling_lines(rulings: &[Rect]) -> (Vec<Axis>, Vec<Axis>) {
+    let mut verticals: Vec<Axis> = Vec::new();
+    let mut horizontals: Vec<Axis> = Vec::new();
+    for rect in rulings {
+        let (width, height) = (rect.width(), rect.height());
+        if width <= RULING && height >= RULE_LENGTH {
+            merge_axis(&mut verticals, (rect.x0 + rect.x1) / 2.0, rect.y0, rect.y1);
+        } else if height <= RULING && width >= RULE_LENGTH {
+            merge_axis(&mut horizontals, (rect.y0 + rect.y1) / 2.0, rect.x0, rect.x1);
+        }
+    }
+    (verticals, horizontals)
+}
+
+/// Добавляет отрезок к линии того же положения: близкие полосы — одна
+/// граница, а размах её — объединение отрезков.
+///
+/// Отрезок должен дотягиваться до линии: у таблиц на странице левая граница
+/// одна и та же, и без проверки размаха таблицы слились бы в одну.
+fn merge_axis(lines: &mut Vec<Axis>, at: f32, from: f32, to: f32) {
+    let mut best: Option<(usize, f32)> = None;
+    for (index, line) in lines.iter().enumerate() {
+        if (line.at - at).abs() > RULE_CLUSTER {
+            continue;
+        }
+        let gap = if from > line.to {
+            from - line.to
+        } else if line.from > to {
+            line.from - to
+        } else {
+            0.0
+        };
+        if gap > RULE_GAP {
+            continue;
+        }
+        match best {
+            Some((_, smallest)) if smallest <= gap => {}
+            _ => best = Some((index, gap)),
+        }
+    }
+    match best {
+        Some((index, _)) => {
+            let line = &mut lines[index];
+            line.from = line.from.min(from);
+            line.to = line.to.max(to);
+        }
+        None => lines.push(Axis { at, from, to }),
+    }
+}
+
+/// Пересекаются ли вертикаль и горизонталь.
+///
+/// Границы ячеек рисуют с зазором, и без допуска пересечение не считается:
+/// линии ячейки не доходят до линий соседних.
+fn crosses(vertical: &Axis, horizontal: &Axis) -> bool {
+    vertical.at >= horizontal.from - CROSS_TOLERANCE
+        && vertical.at <= horizontal.to + CROSS_TOLERANCE
+        && horizontal.at >= vertical.from - CROSS_TOLERANCE
+        && horizontal.at <= vertical.to + CROSS_TOLERANCE
+}
+
+/// Таблицы страницы: группы линий, пересекающихся друг с другом.
+///
+/// Линии одной таблицы пересекаются: горизонталь проходит от вертикали до
+/// вертикали. Линии разных таблиц не пересекаются, и делить их надо по
+/// пересечению, а не по положению: левая граница листа у всех таблиц одна,
+/// и общая сетка разрезала бы ячейку одной таблицы колонкой другой.
+fn ruling_tables(verticals: &[Axis], horizontals: &[Axis]) -> Vec<(Vec<f32>, Vec<f32>)> {
+    let count = verticals.len() + horizontals.len();
+    let mut parent: Vec<usize> = (0..count).collect();
+
+    fn find(parent: &mut [usize], mut index: usize) -> usize {
+        while parent[index] != index {
+            parent[index] = parent[parent[index]];
+            index = parent[index];
+        }
+        index
+    }
+
+    for (i, vertical) in verticals.iter().enumerate() {
+        for (j, horizontal) in horizontals.iter().enumerate() {
+            if !crosses(vertical, horizontal) {
+                continue;
+            }
+            let (a, b) = (find(&mut parent, i), find(&mut parent, verticals.len() + j));
+            if a != b {
+                parent[a] = b;
+            }
+        }
+    }
+
+    // Группы: корень объединения — номер группы.
+    let mut roots: Vec<usize> = Vec::new();
+    let mut groups: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+    for index in 0..count {
+        let root = find(&mut parent, index);
+        let position = match roots.iter().position(|&known| known == root) {
+            Some(position) => position,
+            None => {
+                roots.push(root);
+                groups.push((Vec::new(), Vec::new()));
+                roots.len() - 1
+            }
+        };
+        if index < verticals.len() {
+            groups[position].0.push(index);
+        } else {
+            groups[position].1.push(index - verticals.len());
+        }
+    }
+
+    let mut out: Vec<(Vec<f32>, Vec<f32>)> = Vec::new();
+    for (vs, hs) in groups {
+        if vs.len() < 3 || hs.len() < 3 {
+            continue;
+        }
+        let xs = cluster_positions(vs.iter().map(|&index| verticals[index].at).collect());
+        let ys = cluster_positions(hs.iter().map(|&index| horizontals[index].at).collect());
+        if xs.len() < 3 || ys.len() < 3 {
+            continue;
+        }
+        out.push((xs, ys));
+    }
+    out
+}
+
+/// Схлопывает близкие координаты в одну: двойная линия и обводка ячейки дают
+/// по две-три полосы на одну границу.
+fn cluster_positions(mut values: Vec<f32>) -> Vec<f32> {
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out: Vec<f32> = Vec::new();
+    for value in values {
+        match out.last() {
+            Some(first) if value - *first <= RULE_CLUSTER => {}
+            _ => out.push(value),
+        }
+    }
+    out
+}
+
+/// Таблица, нарисованная линиями, — регион для редактора рамок.
+///
+/// Границы такой таблицы видимы, но заливок у неё нет: по одним заливкам её не
+/// найти, строки её ячеек склеиваются в абзацы по колонке страницы, и каждая
+/// строка ячейки становится своей рамкой. Ячейки берутся из сетки по
+/// линейкам тем же приёмом, что и в текстовом слое.
+pub fn ruled_regions(rulings: &[Rect], words: &[Rect]) -> Vec<Region> {
+    let (verticals, horizontals) = ruling_lines(rulings);
+    let mut out: Vec<Region> = Vec::new();
+    for (xs, ys) in ruling_tables(&verticals, &horizontals) {
+        // Слова соседней таблицы в сетку этой не попадают: строка, чей центр
+        // случайно сюда упал, заняла бы ячейку и увела её текст.
+        let (x0, x1) = (xs[0], xs[xs.len() - 1]);
+        let (y0, y1) = (ys[0], ys[ys.len() - 1]);
+        let inside: Vec<Rect> = words
+            .iter()
+            .copied()
+            .filter(|word| {
+                let cx = (word.x0 + word.x1) / 2.0;
+                let cy = (word.y0 + word.y1) / 2.0;
+                cx >= x0 - 1.0 && cx <= x1 + 1.0 && cy >= y0 - 1.0 && cy <= y1 + 1.0
+            })
+            .collect();
+        for table in detect_ruled_grid_cells(&xs, &ys, &inside) {
+            out.push(Region {
+                kind: RegionKind::Table,
+                rect: table.bbox,
+                cells: table
+                    .cells
+                    .iter()
+                    .map(|cell| Cell {
+                        rect: cell.rect,
+                        slot: cell.rect,
+                        fill: Rgb::default(),
+                        skip_translate: false,
+                    })
+                    .collect(),
+            });
+        }
+    }
+    out
 }
 
 /// Настоящие ячейки таблицы: прямоугольники заливки, собранные в сетку.
@@ -1344,6 +1529,13 @@ struct Segment {
     x1: f32,
     /// Слов в ячейке.
     words: usize,
+    /// Первое слово сегмента в строке.
+    first: usize,
+    /// Слово за последним: полуинтервал слов сегмента.
+    ///
+    /// Границы слов нужны, чтобы разрезать слипшиеся ячейки: разрез идёт по
+    /// промежутку между словами, и без рамок слов такой промежуток не найти.
+    last: usize,
 }
 
 /// Промежуток, отделяющий одну ячейку от другой, — в кеглях.
@@ -1414,6 +1606,8 @@ fn segments_of(row: &BorderlessRow) -> Vec<Segment> {
             x0: first.rect.x0,
             x1: last.rect.x1,
             words: row.words.len(),
+            first: 0,
+            last: row.words.len(),
         });
         return out;
     }
@@ -1426,6 +1620,8 @@ fn segments_of(row: &BorderlessRow) -> Vec<Segment> {
             x0: row.words[start].rect.x0,
             x1: row.words[index - 1].rect.x1,
             words: index - start,
+            first: start,
+            last: index,
         });
         start = index;
     }
@@ -1434,6 +1630,8 @@ fn segments_of(row: &BorderlessRow) -> Vec<Segment> {
             x0: row.words[start].rect.x0,
             x1: row.words[row.words.len() - 1].rect.x1,
             words: row.words.len() - start,
+            first: start,
+            last: row.words.len(),
         });
     }
     out
@@ -1808,6 +2006,427 @@ fn column_pitch(columns: &[Column], index: usize, right: f32) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
+// Таблицы по коридорам
+// ---------------------------------------------------------------------------
+
+/// Коридор между столбцами таблицы: полоса, в которой нет текста.
+///
+/// Коридор находят строки, где текст разделён промежутком: промежуток между
+/// соседними ячейками пуст, и в следующей строке он же пуст — значит, между
+/// столбцами стоит коридор. По коридору строка режется на ячейки, и таблица
+/// читается построчно.
+#[derive(Debug, Clone, Copy)]
+struct Corridor {
+    /// Левая граница коридора.
+    x0: f32,
+    /// Правая граница коридора.
+    x1: f32,
+}
+
+/// Сколько строк должны голосовать за коридор.
+const MIN_CORRIDOR_VOTES: usize = 2;
+
+/// Сколько строк должно быть в таблице, найденной по коридорам.
+const MIN_CORRIDOR_ROWS: usize = 3;
+
+/// Ячейка строки: полоса коридора и рамка по тексту.
+#[derive(Debug, Clone, Copy)]
+struct CorridorCell {
+    /// Номер полосы коридора: полосы идут слева направо.
+    band: usize,
+    /// Левый край текста.
+    x0: f32,
+    /// Правый край текста.
+    x1: f32,
+}
+
+/// Таблицы, найденные по коридорам между столбцами.
+///
+/// Отличие от детектора по сетке (`grid_tables`): ячейка здесь может быть
+/// сколь угодно длинной. Длинный текст — не признак прозы: в журнальной
+/// таблице столбец «авторы» состоит из длинных ячеек, и по правилу «ячейка —
+/// короткий текст» такой столбец в таблицу не попадал. Тогда таблица читалась
+/// по столбцам, и выделение по строке захватывало чужой столбец.
+///
+/// Коридоры нужны и там, где ячейки слиплись: в строке «Vinyals & Kaiser…
+/// WSJ only, discriminative» промежуток между ячейками меньше полутора
+/// кеглей, и без коридора ячейки не разойтись.
+pub fn corridor_tables(rows: &[BorderlessRow]) -> Vec<Region> {
+    // Ячейки каждой строки.
+    let segments: Vec<Vec<Segment>> = rows.iter().map(segments_of).collect();
+    let mut tables: Vec<Region> = Vec::new();
+    for band in bands_of(&segments) {
+        let Some(corridors) = corridors_of(rows, &segments, &band) else {
+            continue;
+        };
+        tables.extend(corridor_tables_of(rows, &segments, &band, &corridors));
+    }
+    tables
+}
+
+/// Полосы строк: подряд идущие строки, где текст разделён промежутком.
+///
+/// Строка с одним куском текста в полосу не входит: в ней нет промежутка, а
+/// значит, нет и голоса за коридор.
+fn bands_of(segments: &[Vec<Segment>]) -> Vec<Vec<usize>> {
+    let mut bands: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    for (index, row) in segments.iter().enumerate() {
+        if row.len() >= 2 {
+            current.push(index);
+            continue;
+        }
+        if current.len() >= MIN_CORRIDOR_ROWS {
+            bands.push(std::mem::take(&mut current));
+        } else {
+            current.clear();
+        }
+    }
+    if current.len() >= MIN_CORRIDOR_ROWS {
+        bands.push(current);
+    }
+    bands
+}
+
+/// Коридоры полосы: промежутки между ячейками, повторяющиеся из строки в строку.
+///
+/// Промежуток голосует за коридор, если он встретился в нескольких строках
+/// полосы. Коридор — пересечение промежутков: полоса, пустая во всех строках,
+/// которые за неё голосовали. Пересечение ищется по общей пустой части, а не
+/// по середине: у строки с широким промежутком середина гуляет, а пустая
+/// полоса остаётся на месте.
+fn corridors_of(
+    rows: &[BorderlessRow],
+    segments: &[Vec<Segment>],
+    band: &[usize],
+) -> Option<Vec<Corridor>> {
+    // Кегль полосы: без него буквы разъезжаются по странице, и промежутки
+    // между ними ничего не значат.
+    let size = band
+        .iter()
+        .map(|&index| row_size(&rows[index]))
+        .fold(0.0f32, f32::max);
+    if size <= 0.0 {
+        return None;
+    }
+    // Голоса: промежуток между соседними ячейками строки.
+    let mut votes: Vec<(f32, f32)> = Vec::new();
+    for &index in band {
+        for pair in segments[index].windows(2) {
+            votes.push((pair[0].x1, pair[1].x0));
+        }
+    }
+    if votes.is_empty() {
+        return None;
+    }
+    votes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Кластеры голосов: промежутки с общей пустой полосой — один коридор.
+    let mut clusters: Vec<Vec<(f32, f32)>> = Vec::new();
+    for vote in votes {
+        let mut target: Option<usize> = None;
+        let mut best = 0.0f32;
+        for (index, cluster) in clusters.iter().enumerate() {
+            let (x0, x1) = common_of(cluster);
+            let overlap = (x1.min(vote.1) - x0.max(vote.0)).max(0.0);
+            if overlap > 0.0 && overlap > best {
+                best = overlap;
+                target = Some(index);
+            }
+        }
+        match target {
+            Some(index) => clusters[index].push(vote),
+            None => clusters.push(vec![vote]),
+        }
+    }
+    let mut out: Vec<Corridor> = Vec::new();
+    for cluster in clusters {
+        if cluster.len() < MIN_CORRIDOR_VOTES {
+            continue;
+        }
+        let (x0, x1) = common_of(&cluster);
+        if x1 <= x0 {
+            // Пересечение пусто: промежутки не совпали ни в одной строке.
+            continue;
+        }
+        out.push(Corridor { x0, x1 });
+    }
+    if out.is_empty() {
+        return None;
+    }
+    out.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    Some(out)
+}
+
+/// Общая пустая полоса промежутков: пересечение их границ.
+fn common_of(votes: &[(f32, f32)]) -> (f32, f32) {
+    let mut x0 = f32::MIN;
+    let mut x1 = f32::MAX;
+    for vote in votes.iter() {
+        x0 = x0.max(vote.0);
+        x1 = x1.min(vote.1);
+    }
+    (x0, x1)
+}
+
+/// Ячейки строки: сегменты, разрезанные по коридорам.
+///
+/// Разрез идёт только там, где коридор попадает в промежуток между словами:
+/// резать ячейку по букве нельзя, и ячейка распалась бы на части.
+fn cells_of(row: &BorderlessRow, segments: &[Segment], corridors: &[Corridor]) -> Vec<(f32, f32)> {
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for segment in segments {
+        // Части сегмента: полуинтервалы слов.
+        let mut parts: Vec<(usize, usize)> = vec![(segment.first, segment.last)];
+        for corridor in corridors {
+            let mut next: Vec<(usize, usize)> = Vec::new();
+            for (first, last) in parts {
+                match cut_of(row, first, last, *corridor) {
+                    Some(middle) => {
+                        next.push((first, middle));
+                        next.push((middle, last));
+                    }
+                    None => next.push((first, last)),
+                }
+            }
+            parts = next;
+        }
+        for (first, last) in parts {
+            if last <= first || last > row.words.len() {
+                continue;
+            }
+            out.push((row.words[first].rect.x0, row.words[last - 1].rect.x1));
+        }
+    }
+    out
+}
+
+/// Номер слова, после которого сегмент режется, — если коридор попадает в
+/// промежуток между словами сегмента.
+fn cut_of(row: &BorderlessRow, first: usize, last: usize, corridor: Corridor) -> Option<usize> {
+    // Коридор не должен накрывать слово: тогда разрез прошёл бы по буквам.
+    for word in &row.words[first..last] {
+        if word.rect.x1 > corridor.x0 + 0.1 && word.rect.x0 < corridor.x1 - 0.1 {
+            return None;
+        }
+    }
+    let middle = (corridor.x0 + corridor.x1) / 2.0;
+    for index in first..last.saturating_sub(1) {
+        let left = row.words[index].rect.x1;
+        let right = row.words[index + 1].rect.x0;
+        if left <= middle && middle <= right {
+            return Some(index + 1);
+        }
+    }
+    None
+}
+
+/// Таблицы полосы: ячейки строк, разрезанные по коридорам.
+fn corridor_tables_of(
+    rows: &[BorderlessRow],
+    segments: &[Vec<Segment>],
+    band: &[usize],
+    corridors: &[Corridor],
+) -> Vec<Region> {
+    // Ячейки строк полосы.
+    let mut per_row: Vec<(usize, Vec<CorridorCell>)> = Vec::new();
+    for &index in band {
+        let cells = cells_of(&rows[index], &segments[index], corridors);
+        if cells.len() < 2 {
+            // Строка без ячеек — не строка таблицы.
+            continue;
+        }
+        let mut row_cells: Vec<CorridorCell> = Vec::with_capacity(cells.len());
+        for (x0, x1) in cells {
+            let middle = (x0 + x1) / 2.0;
+            let band = corridors.iter().filter(|c| c.x1 <= middle).count();
+            row_cells.push(CorridorCell { band, x0, x1 });
+        }
+        per_row.push((index, row_cells));
+    }
+    if per_row.len() < MIN_CORRIDOR_ROWS {
+        return Vec::new();
+    }
+    // Строки делятся на таблицы: у строк одной таблицы ячейки стоят рядом по
+    // X. Две таблицы рядом по вертикали иначе слились бы в одну, и ячейки
+    // читались бы зигзагом.
+    let mut tables: Vec<Region> = Vec::new();
+    for group in groups_of(&per_row) {
+        if let Some(table) = corridor_table(rows, &group, corridors) {
+            tables.push(table);
+        }
+    }
+    tables
+}
+
+/// Группы строк: строки одной таблицы стоят рядом по X.
+///
+/// Сравнивается последняя строка группы: таблица идёт сверху вниз, и строка
+/// другой таблицы рядом по X не должна к ней присоединиться.
+fn groups_of(per_row: &[(usize, Vec<CorridorCell>)]) -> Vec<Vec<(usize, Vec<CorridorCell>)>> {
+    let mut groups: Vec<Vec<(usize, Vec<CorridorCell>)>> = Vec::new();
+    for (index, cells) in per_row.iter() {
+        let mut target: Option<usize> = None;
+        for (position, group) in groups.iter().enumerate() {
+            let last = &group[group.len() - 1].1;
+            let near = cells
+                .iter()
+                .any(|cell| last.iter().any(|other| cell.x0 < other.x1 && other.x0 < cell.x1));
+            if near {
+                target = Some(position);
+                break;
+            }
+        }
+        match target {
+            Some(position) => groups[position].push((*index, cells.clone())),
+            None => groups.push(vec![(*index, cells.clone())]),
+        }
+    }
+    groups
+}
+
+/// Таблица группы строк: ячейки по полосам коридоров.
+fn corridor_table(
+    rows: &[BorderlessRow],
+    group: &[(usize, Vec<CorridorCell>)],
+    corridors: &[Corridor],
+) -> Option<Region> {
+    if group.len() < MIN_CORRIDOR_ROWS {
+        return None;
+    }
+    // Полосы, занятые ячейками группы: по ним считаются полосы столбцов.
+    let mut stripes: Vec<usize> = group
+        .iter()
+        .flat_map(|(_, cells)| cells.iter().map(|cell| cell.band))
+        .collect();
+    stripes.sort_unstable();
+    stripes.dedup();
+    if stripes.len() < 2 {
+        // Один столбец — это не таблица, а список.
+        return None;
+    }
+    // Края текста группы: по ним ограничены крайние полосы столбцов.
+    let left = group
+        .iter()
+        .flat_map(|(_, cells)| cells.iter().map(|cell| cell.x0))
+        .fold(f32::MAX, f32::min);
+    let right = group
+        .iter()
+        .flat_map(|(_, cells)| cells.iter().map(|cell| cell.x1))
+        .fold(f32::MIN, f32::max);
+    // Полосы столбцов: между коридорами, а по краям — текст группы.
+    let slots: Vec<(f32, f32)> = stripes
+        .iter()
+        .enumerate()
+        .map(|(position, stripe)| {
+            let x0 = match position {
+                0 => left - CELL_PAD,
+                _ => corridors
+                    .get(stripe - 1)
+                    .map(|corridor| corridor.x1)
+                    .unwrap_or(left - CELL_PAD),
+            };
+            let x1 = match stripes.get(position + 1) {
+                Some(next) => corridors
+                    .get(*next)
+                    .map(|corridor| corridor.x0)
+                    .unwrap_or(right + CELL_PAD),
+                None => right + CELL_PAD,
+            };
+            (x0, x1)
+        })
+        .collect();
+    // Колонка текста от ячейки таблицы отличается заполнением: у колонки
+    // текста строка выключена по ширине и доходит до края колонки, а ячейка
+    // таблицы короткая, и шаг между столбцами остаётся пустым. Если колонками
+    // текста стали все столбцы — это не таблица, а две колонки страницы:
+    // читать их надо по колонкам, а не по строкам.
+    let text_columns = stripes.iter().enumerate().all(|(position, stripe)| {
+        let widths: Vec<f32> = group
+            .iter()
+            .flat_map(|(_, cells)| cells.iter())
+            .filter(|cell| cell.band == *stripe)
+            .map(|cell| cell.x1 - cell.x0)
+            .collect();
+        let width = median_of(&widths);
+        let (slot_x0, slot_x1) = slots[position];
+        let pitch = match slots.get(position + 1) {
+            Some((next, _)) => next - slot_x0,
+            None => slot_x1 - slot_x0,
+        };
+        pitch > 0.0 && width / pitch >= TEXT_COLUMN_FILL
+    });
+    if text_columns {
+        return None;
+    }
+    // Ячейки таблицы: рамка по тексту, полоса столбца — по коридору.
+    let mut cells: Vec<Cell> = Vec::new();
+    let mut rect: Option<Rect> = None;
+    for (index, row_cells) in group.iter() {
+        let Some(bounds) = row_rect(&rows[*index]) else {
+            continue;
+        };
+        for cell in row_cells.iter() {
+            let position = match stripes.iter().position(|stripe| *stripe == cell.band) {
+                Some(position) => position,
+                None => continue,
+            };
+            let (slot_x0, slot_x1) = slots[position];
+            let built = Cell {
+                rect: Rect::new(cell.x0, bounds.y0, cell.x1, bounds.y1),
+                slot: Rect::new(slot_x0, bounds.y0, slot_x1, bounds.y1),
+                fill: Rgb::default(),
+                skip_translate: false,
+            };
+            rect = Some(match rect {
+                None => built.rect,
+                Some(outer) => union(outer, built.rect),
+            });
+            cells.push(built);
+        }
+    }
+    let rect = rect?;
+    if cells.len() < MIN_CORRIDOR_ROWS * 2 {
+        return None;
+    }
+    // Строки таблицы по вертикали: половина промежутка до соседней строки с
+    // каждой стороны — перевод должен поместиться в строку, а не выпирать за
+    // неё.
+    let mut rows_of_table: Vec<f32> = cells.iter().map(|cell| cell.rect.y0).collect();
+    rows_of_table.sort_by(|a, b| a.total_cmp(b));
+    rows_of_table.dedup();
+    for (position, y) in rows_of_table.iter().enumerate() {
+        let top = match position.checked_sub(1) {
+            None => *y,
+            Some(previous) => (rows_of_table[previous] + y) / 2.0,
+        };
+        let bottom = match rows_of_table.get(position + 1) {
+            Some(next) => (y + next) / 2.0,
+            None => *y,
+        };
+        for cell in cells.iter_mut() {
+            if cell.rect.y0 == *y {
+                cell.slot = Rect::new(cell.slot.x0, top, cell.slot.x1, bottom);
+            }
+        }
+    }
+    Some(Region {
+        kind: RegionKind::Table,
+        rect,
+        cells,
+    })
+}
+
+/// Медиана чисел: ширина ячеек столбца.
+fn median_of(values: &[f32]) -> f32 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    sorted[sorted.len() / 2]
+}
+
+// ---------------------------------------------------------------------------
 // Таблицы без заливок
 // ---------------------------------------------------------------------------
 
@@ -2011,14 +2630,19 @@ mod tests {
     use lopdf::{dictionary, Stream};
 
     fn scan(bytes: &[u8]) -> Vec<Fill> {
-        let mut fills = Vec::new();
+        painted(bytes).fills
+    }
+
+    /// Заливки и линейки потока: тем же чтением, что и страница.
+    fn painted(bytes: &[u8]) -> Painted {
+        let mut out = Painted::default();
         let start = State {
             ctm: Matrix::IDENTITY,
             clip: None,
             fill: Rgb::default(),
         };
-        scan_stream(&Document::new(), bytes, &[], start, &mut fills, 0).expect("поток");
-        fills
+        scan_stream(&Document::new(), bytes, &[], start, &mut out, 0).expect("поток");
+        out
     }
 
     fn fill(x0: f32, y0: f32, x1: f32, y1: f32) -> Fill {
@@ -2080,6 +2704,63 @@ mod tests {
     #[test]
     fn a_stroke_is_not_a_fill() {
         assert!(scan(b"0 0 100 100 re S").is_empty());
+    }
+
+    #[test]
+    fn a_thin_rect_is_a_ruling_and_not_a_cell() {
+        // Граница таблицы — тонкая полоса: заливкой она не считается, но
+        // линейкой — да.
+        let painted = painted(b"0 0 100 100 re f 0 0 0.5 100 re f");
+        assert_eq!(painted.fills.len(), 2, "обе полосы — заливки");
+        assert_eq!(painted.rulings.len(), 1, "тонкая полоса — линейка");
+        assert_eq!(painted.rulings[0], Rect::new(0.0, 0.0, 0.5, 100.0));
+    }
+
+    #[test]
+    fn a_stroked_line_is_a_ruling() {
+        // Границу рисуют и обводкой: у линии площади нет вовсе, и берётся
+        // только габарит пути.
+        let painted = painted(b"0 50 m 200 50 l S");
+        assert!(painted.fills.is_empty(), "обводка — не заливка");
+        assert_eq!(painted.rulings.len(), 1, "линия — линейка");
+    }
+
+    #[test]
+    fn a_table_drawn_with_lines_gets_its_regions() {
+        // Сетка 2×2: три вертикали и три горизонтали.
+        let painted = painted(
+            b"0 0 0.5 200 re f 100 0 0.5 200 re f 200 0 0.5 200 re f 0 0 200 0.5 re f 0 100 200 0.5 re f 0 200 200 0.5 re f",
+        );
+        let words = vec![
+            Rect::new(10.0, 10.0, 40.0, 20.0),
+            Rect::new(110.0, 10.0, 140.0, 20.0),
+            Rect::new(10.0, 110.0, 40.0, 120.0),
+            Rect::new(110.0, 110.0, 140.0, 120.0),
+        ];
+        let regions = ruled_regions(&painted.rulings, &words);
+        assert_eq!(regions.len(), 1, "таблица одна: {regions:?}");
+        assert_eq!(regions[0].kind, RegionKind::Table);
+        assert_eq!(regions[0].cells.len(), 4, "у таблицы четыре ячейки");
+    }
+
+    #[test]
+    fn a_table_whose_borders_do_not_meet_still_gets_its_cells() {
+        // Границу ячейки рисуют с зазором: боковые линии не достают до
+        // горизонталей на пару пунктов. Без допуска на зазор линии не считались
+        // пересекающимися, таблица распадалась на половины, и крайние строки
+        // оставались без ячеек.
+        let painted = painted(
+            b"0 3 0.5 194 re f 100 3 0.5 194 re f 200 3 0.5 194 re f 0 0 200 0.5 re f 0 100 200 0.5 re f 0 200 200 0.5 re f",
+        );
+        let words = vec![
+            Rect::new(10.0, 10.0, 40.0, 20.0),
+            Rect::new(110.0, 10.0, 140.0, 20.0),
+            Rect::new(10.0, 110.0, 40.0, 120.0),
+            Rect::new(110.0, 110.0, 140.0, 120.0),
+        ];
+        let regions = ruled_regions(&painted.rulings, &words);
+        assert_eq!(regions.len(), 1, "таблица одна: {regions:?}");
+        assert_eq!(regions[0].cells.len(), 4, "у таблицы четыре ячейки");
     }
 
     #[test]
@@ -2542,6 +3223,180 @@ mod tests {
         assert_eq!(regions.len(), 2, "две таблицы должны остаться двумя");
     }
 
+    // --- Таблицы по коридорам ---
+
+    /// Строка из статьи: слова с готовыми X.
+    ///
+    /// Позиции взяты из настоящей таблицы: первый столбец набит по центру, и
+    /// его правый край гуляет от строки к строке; второй столбец то прижат к
+    /// 303, то отодвинут до 320.
+    fn row_at(y: f32, words: &[(&str, f32)]) -> BorderlessRow {
+        let size = 10.0;
+        let mut out = Vec::new();
+        for (text, x) in words {
+            out.push(word(text, *x, y, size));
+        }
+        BorderlessRow {
+            text: words
+                .iter()
+                .map(|(text, _)| *text)
+                .collect::<Vec<&str>>()
+                .join(" "),
+            words: out,
+        }
+    }
+
+    /// Строки таблицы из статьи: пять строк, три столбца.
+    ///
+    /// В первой и второй строках промежуток между первым и вторым столбцами —
+    /// 13 пунктов, а это меньше полутора кеглей: слова столбцов слипаются в
+    /// одну ячейку. Разводит их коридор — полоса, пустая в строках таблицы.
+    fn article_rows() -> Vec<BorderlessRow> {
+        vec![
+            // Заголовок: первый столбец прижат к 290, второй — к 303.
+            row_at(
+                700.0,
+                &[
+                    ("Parser", 260.0),
+                    ("Training", 303.0),
+                    ("WSJ", 429.0),
+                    ("23", 455.0),
+                    ("F1", 470.0),
+                ],
+            ),
+            // Длинная ячейка первого столбца: семь слов, правый край 290.
+            row_at(
+                688.0,
+                &[
+                    ("Vinyals", 105.0),
+                    ("and", 145.0),
+                    ("Kaiser", 165.0),
+                    ("el", 200.0),
+                    ("al.", 215.0),
+                    ("(2014)", 235.0),
+                    ("[37]", 270.0),
+                    ("WSJ", 303.0),
+                    ("only,", 323.0),
+                    ("88.3", 429.0),
+                ],
+            ),
+            // Первый столбец короткий: промежуток до второго — 38 пунктов.
+            row_at(
+                676.0,
+                &[
+                    ("Petrov", 200.0),
+                    ("et", 235.0),
+                    ("al.", 250.0),
+                    ("WSJ", 303.0),
+                    ("only,", 330.0),
+                    ("90.4", 429.0),
+                ],
+            ),
+            // Второй столбец отодвинут до 320: промежуток — 29 пунктов.
+            row_at(
+                664.0,
+                &[
+                    ("Wang", 221.0),
+                    ("and", 246.0),
+                    ("Huang", 266.0),
+                    ("semi-supervised", 320.0),
+                    ("91.3", 429.0),
+                ],
+            ),
+            row_at(
+                652.0,
+                &[
+                    ("Zhu", 225.0),
+                    ("et", 245.0),
+                    ("al.", 260.0),
+                    ("semi-supervised", 320.0),
+                    ("91.3", 429.0),
+                ],
+            ),
+        ]
+    }
+
+    /// Таблица с длинным столбцом находится по коридорам.
+    ///
+    /// Столбец «авторы» состоит из длинных ячеек, и по правилу «ячейка —
+    /// короткий текст» он в таблицу не попадал: таблица не находилась вовсе,
+    /// и слой шёл по столбцам — выделение по строке захватывало чужой столбец.
+    #[test]
+    fn a_table_with_a_long_column_is_found_by_its_corridors() {
+        let rows = article_rows();
+        let regions = corridor_tables(&rows);
+        assert_eq!(regions.len(), 1, "таблица должна найтись: {regions:?}");
+        assert_eq!(regions[0].cells.len(), 15, "по три ячейки в строке");
+    }
+
+    /// Слипшиеся ячейки коридор разделяет.
+    ///
+    /// В строке статьи промежуток между ячейками меньше полутора кеглей, и
+    /// слова двух столбцов попадают в одну ячейку. Коридор их разводит: без
+    /// него ячейка первого столбца накрывала бы второй.
+    #[test]
+    fn a_corridor_splits_cells_that_stuck_together() {
+        let rows = article_rows();
+        let regions = corridor_tables(&rows);
+        let cells = &regions[0].cells;
+        // Ячейка первого столбца кончается до начала второго.
+        let first = cells
+            .iter()
+            .filter(|cell| cell.rect.x1 <= 300.0)
+            .max_by(|a, b| a.rect.y1.total_cmp(&b.rect.y1))
+            .expect("ячейка первого столбца");
+        let second = cells
+            .iter()
+            .filter(|cell| cell.rect.x0 >= 300.0 && cell.rect.x0 < 400.0)
+            .min_by(|a, b| a.rect.y1.total_cmp(&b.rect.y1))
+            .expect("ячейка второго столбца");
+        assert!(
+            first.rect.x1 <= second.rect.x0,
+            "ячейки столбцов накрывают друг друга: {:?} и {:?}",
+            first.rect,
+            second.rect
+        );
+    }
+
+    /// Две колонки текста — не таблица.
+    ///
+    /// Строки статьи, у которых обе колонки стоят на одной базовой линии,
+    /// склеиваются в одну строку с промежутком посередине. Такой промежуток —
+    /// межколонник, а не коридор таблицы: читать надо по колонкам.
+    ///
+    /// Текст колонки выключен по ширине и доходит до края колонки — иначе это
+    /// не колонка, а короткая строка, и таблицу от неё не отличить.
+    #[test]
+    fn two_text_columns_are_not_a_table() {
+        let mut rows = Vec::new();
+        for index in 0..5 {
+            let y = 700.0 - index as f32 * 12.0;
+            let mut words: Vec<(&str, f32)> = Vec::new();
+            for (part, x) in [
+                ("Left column", 42.0),
+                ("line of", 89.0),
+                ("running", 136.0),
+                ("text that", 183.0),
+                ("is justified", 230.0),
+            ] {
+                words.push((part, x));
+            }
+            for (part, x) in [
+                ("Right column", 320.0),
+                ("line of", 367.0),
+                ("running", 414.0),
+                ("text here", 461.0),
+            ] {
+                words.push((part, x));
+            }
+            rows.push(row_at(y, &words));
+        }
+        assert!(
+            corridor_tables(&rows).is_empty(),
+            "две колонки текста — не таблица"
+        );
+    }
+
     #[test]
     fn a_row_crossing_into_the_next_column_is_cut() {
         // Коридор на странице не нашёлся, и слова соседней колонки попали в ту
@@ -2627,69 +3482,5 @@ mod tests {
             .expect("шапка");
         assert_eq!(head.col, 0);
         assert_eq!(head.col_span, 6, "шапка на всю ширину");
-    }
-
-    /// Ячейка сетки для проверок отбора таблиц.
-    fn grid_cell(row: usize, col: usize) -> TableCellBox {
-        TableCellBox {
-            row,
-            col,
-            row_span: 1,
-            col_span: 1,
-            rect: Rect::new(0.0, 0.0, 1.0, 1.0),
-        }
-    }
-
-    /// Таблица из указанных ячеек с заданным габаритом.
-    fn grid_table(cells: Vec<TableCellBox>, bbox: Rect) -> TableRegion {
-        TableRegion { bbox, cells }
-    }
-
-    /// Линейка таблицы — тонкая заливка; широкая и высокая остаётся ячейкой.
-    #[test]
-    fn thin_fills_are_rulings() {
-        let fills = vec![
-            fill(60.0, 620.0, 60.5, 700.0),
-            fill(60.0, 700.0, 115.0, 700.5),
-            fill(60.0, 620.0, 115.0, 700.0),
-        ];
-        let (verticals, horizontals) = fill_rulings(&fills);
-        assert_eq!(verticals.len(), 1, "вертикаль: {verticals:?}");
-        assert_eq!(horizontals.len(), 1, "горизонталь: {horizontals:?}");
-    }
-
-    /// Таблица из трёх ячеек — обычный угол сетки: пустые ячейки детектор не
-    /// видит, и искать четыре ячейки нельзя. А полоска из двух ячеек — не
-    /// таблица.
-    #[test]
-    fn a_corner_of_three_cells_is_a_table_but_a_strip_is_not() {
-        let corner = grid_table(
-            vec![grid_cell(0, 0), grid_cell(1, 0), grid_cell(1, 1)],
-            Rect::new(0.0, 0.0, 100.0, 100.0),
-        );
-        let strip = grid_table(
-            vec![grid_cell(0, 0), grid_cell(0, 1)],
-            Rect::new(0.0, 0.0, 100.0, 100.0),
-        );
-        let kept = frame_tables(&[corner, strip]);
-        assert_eq!(kept.len(), 1, "полоска таблицей не считается");
-        assert_eq!(kept[0].cells.len(), 3);
-    }
-
-    /// Сетка, вписанная в другую, — подсетка того же стола: Word рисует
-    /// границы ячеек дважды, и вложенная отбрасывается.
-    #[test]
-    fn a_grid_inside_a_bigger_one_is_dropped() {
-        let big = grid_table(
-            (0..4).map(|index| grid_cell(index / 2, index % 2)).collect(),
-            Rect::new(0.0, 0.0, 100.0, 100.0),
-        );
-        let inner = grid_table(
-            vec![grid_cell(0, 0), grid_cell(1, 0), grid_cell(1, 1)],
-            Rect::new(10.0, 10.0, 50.0, 50.0),
-        );
-        let kept = frame_tables(&[big, inner]);
-        assert_eq!(kept.len(), 1, "вложенная сетка лишняя");
-        assert_eq!(kept[0].bbox, Rect::new(0.0, 0.0, 100.0, 100.0));
     }
 }

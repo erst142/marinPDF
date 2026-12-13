@@ -435,7 +435,7 @@ fn target_under(
                 && top < link.top + link.height
         })
         .map(|link| match link.target {
-            LinkTarget::Page { page } => page,
+            LinkTarget::Page { page, .. } => page,
             _ => unreachable!(),
         })
         .min()

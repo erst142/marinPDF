@@ -37,6 +37,7 @@ import type {
   TransferResult,
 } from '../../api/types';
 import { useStore } from '../../app/store';
+import { useView } from '../../app/view';
 import { useLang } from '../../lang/react';
 import {
   Badge,
@@ -350,8 +351,28 @@ export function RedactTool({ onClose }: ToolProps) {
   const { active, notify, reload } = useStore();
   const scan = useOperation<RedactScan>();
   const apply = useOperation<RedactReport>();
+  const { setRedactionHits } = useView();
   const [presets, setPresets] = useState<PresetInfo[]>([]);
-  const [selected, setSelected] = useState<Set<PiiPreset>>(new Set(['snils', 'passport-ru', 'inn']));
+  // Что искать по умолчанию.
+  //
+  // Набор прежний был русским и коротким: в документе на русском находилось
+  // сразу, а в документе на другом языке — ничего, и человек решал, что
+  // инструмент сломан. Теперь здесь всё, что ищется надёжно: адрес, телефон,
+  // карта, номера с контрольной цифрой и имя латиницей рядом со своим адресом.
+  // Дата рождения и IP-адрес в набор не входят: они попадают на любую цифру
+  // с точками, и находок было бы больше, чем данных.
+  const [selected, setSelected] = useState<Set<PiiPreset>>(
+    new Set([
+      'snils',
+      'passport-ru',
+      'inn',
+      'email',
+      'phone',
+      'bank-card',
+      'full-name-ru',
+      'full-name-lat',
+    ]),
+  );
   const [literals, setLiterals] = useState('');
   const [patterns, setPatterns] = useState('');
   const [mode, setMode] = useState<RedactMode>('remove-objects');
@@ -362,6 +383,16 @@ export function RedactTool({ onClose }: ToolProps) {
   useEffect(() => {
     api.piiPresets().then(setPresets).catch(() => setPresets([]));
   }, []);
+
+  // Панель закрыли — находки с листа уходят: они относятся к этому документу
+  // и к этому предпросмотру, а не к просмотрщику навсегда.
+  useEffect(() => () => setRedactionHits([]), [setRedactionHits]);
+
+  // Сменился документ — находки прежнего к нему отношения не имеют: на
+  // другом листе они встали бы чужими рамками.
+  useEffect(() => {
+    setRedactionHits([]);
+  }, [active?.id, setRedactionHits]);
 
   if (!active?.info) return null;
 
@@ -380,10 +411,13 @@ export function RedactTool({ onClose }: ToolProps) {
 
   const doScan = async () => {
     const found = await scan.run(() => api.scanSensitive(sourceOf(active), buildOptions()));
+    // Находки показываются на листе: человек должен видеть, что именно
+    // исчезнет, — до того, как это произойдёт.
+    setRedactionHits(found?.hits ?? []);
     if (found) {
       const total = found.hits.length + found.elsewhere.length;
       notify({
-        kind: total ? 'info' : 'success',
+        kind: total ? 'success' : 'error',
         title: total ? t('tools.protect.foundTitle', { count: total }) : t('tools.protect.nothingFound'),
         detail: found.elsewhere.length ? t('tools.protect.outsidePage', { count: found.elsewhere.length }) : undefined,
       });
@@ -413,6 +447,8 @@ export function RedactTool({ onClose }: ToolProps) {
           (report.elsewhere.length > 0 ? ', ' + t('tools.protect.detail.elsewhere', { count: report.elsewhere.length }) : ''),
         outputs: report.outcome.outputs,
       });
+      // Файл переписан: находки больше ни к чему не относятся.
+      setRedactionHits([]);
       await reload(active.id);
     }
   };

@@ -833,7 +833,7 @@ fn navigation(path: &Path) -> (Vec<u32>, Vec<u32>) {
         .iter()
         .filter(|link| link.stored)
         .map(|link| match link.target {
-            LinkTarget::Page { page } => page,
+            LinkTarget::Page { page, .. } => page,
             ref other => panic!("ссылка ведёт не на страницу: {other:?}"),
         })
         .collect();
@@ -6156,7 +6156,13 @@ fn a_link_drawn_on_a_rotated_page_comes_back_in_place_and_goes_away() {
         height: 24.0,
     };
     let linked = sandbox.path("ссылка.pdf");
-    links::add_link(&source(&rotated), 1, rect, &LinkTarget::Page { page: 1 }, &linked)
+    links::add_link(
+        &source(&rotated),
+        1,
+        rect,
+        &LinkTarget::Page { page: 1, top: None },
+        &linked,
+    )
         .expect("поставить ссылку");
 
     let layer = info::page_text_layer(&linked, None, 1).expect("перечитать");
@@ -6166,7 +6172,7 @@ fn a_link_drawn_on_a_rotated_page_comes_back_in_place_and_goes_away() {
         .iter()
         .find(|link| link.stored)
         .expect("ссылка обязана читаться");
-    assert_eq!(link.target, LinkTarget::Page { page: 1 });
+    assert_eq!(link.target, LinkTarget::Page { page: 1, top: None });
     assert!(
         (link.left - rect.left).abs() < 1.0
             && (link.top - rect.top).abs() < 1.0

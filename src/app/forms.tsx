@@ -194,7 +194,7 @@ export function FormsProvider({ children }: { children: ReactNode }) {
         if (list.length > 0) {
           setFormMode(true);
           notify({
-            kind: 'info',
+            kind: 'success',
             title: t('editor.forms.fields.title'),
             detail: t('editor.forms.fields.detail'),
           });

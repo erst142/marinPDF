@@ -532,7 +532,7 @@ export function useLinkAddresses() {
     if (empty) {
       notify({
         id: 'autolink',
-        kind: 'info',
+        kind: 'error',
         title: t('shell.ribbon.addresses.noneTitle'),
         // Не «что делать», а шаги: где искать причину и что нажать.
         detail: t('shell.ribbon.addresses.noneDetail'),
@@ -994,19 +994,6 @@ export function Ribbon({
                   // Повторное нажатие выключает режим, как у остальных кнопок.
                   if (view.tool === 'note') view.setTool('select');
                   else signal(SIGNALS.newComment);
-                }}
-              />
-              <RibbonButton
-                icon={Square}
-                label={t('shell.ribbon.button.addReview')}
-                hint={t('shell.ribbon.button.addReviewHint')}
-                tone="text-danger-fg"
-                active={editorMode === 'review'}
-                disabled={!hasDocument}
-                onClick={() => {
-                  setTool(null);
-                  view.setReviewOpen(true);
-                  view.toggleEditor('review');
                 }}
               />
             </Group>

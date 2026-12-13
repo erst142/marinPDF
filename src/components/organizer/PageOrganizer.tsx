@@ -746,7 +746,7 @@ export function PageOrganizer({ open, onClose }: { open: boolean; onClose: () =>
       opInFlight.current -= 1;
     });
     if (!done) {
-      notify({ kind: 'info', title: t('viewer.organizer.nothingToUndo') });
+      notify({ kind: 'error', title: t('viewer.organizer.nothingToUndo') });
       return;
     }
     const previous = undoStack.current.pop();
@@ -772,7 +772,7 @@ export function PageOrganizer({ open, onClose }: { open: boolean; onClose: () =>
       opInFlight.current -= 1;
     });
     if (!done) {
-      notify({ kind: 'info', title: t('viewer.organizer.nothingToRedo') });
+      notify({ kind: 'error', title: t('viewer.organizer.nothingToRedo') });
       return;
     }
     const next = redoStack.current.pop();

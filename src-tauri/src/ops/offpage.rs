@@ -876,6 +876,9 @@ pub(crate) fn widget_hits(doc: &Document, rules: &[CompiledRule], targets: &[u32
                         preview: found.text,
                         source: found.rule,
                         rect: BoxRect::from_rect(zone),
+                        // Значение поля лежит в словаре документа, а не на
+                        // листе: где именно оно нарисовано, ядро не знает.
+                        display: None,
                     });
                 }
             }

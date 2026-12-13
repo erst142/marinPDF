@@ -931,7 +931,7 @@ export const MODES: ToolInfo[] = [
     needsDocument: true,
     group: 'catalog.group.review',
     editor: 'review',
-    keywords: ['правка', 'правку', 'пометка', 'рецензирование', 'рецензия', 'review'],
+    keywords: ['область', 'примечание', 'пометка', 'рецензирование', 'рецензия', 'review'],
   },
 ];
 

@@ -48,19 +48,36 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 use crate::ops::annotate::{rect_to_pdf, MarkupRect};
-use crate::ops::info::{self, TextLine};
+use crate::ops::info::{self, PageDisplay, TextLine};
 use crate::ops::{OpOutcome, SourceRef, Timer};
 use crate::pdfdoc::{self, Rect};
 use crate::util;
 
 /// Куда ведёт ссылка.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum LinkTarget {
     /// Адрес в интернете или почта.
     Uri { uri: String },
     /// Страница этого же документа, с единицы.
-    Page { page: u32 },
+    Page {
+        page: u32,
+        /// Точка на странице: пункты от её верхнего края.
+        ///
+        /// Назначение умеет указывать и на конкретное место — рисунок, таблицу,
+        /// строку. Без точки страница открывается с начала, и человек ищет
+        /// нужное место сам.
+        #[serde(default)]
+        top: Option<f32>,
+    },
+}
+
+/// Точка назначения в собственных координатах целевой страницы.
+enum Point {
+    /// Точка целиком: (x, y) — режим XYZ.
+    At(f32, f32),
+    /// Только верхний край страницы: y — режим FitH.
+    Top(f32),
 }
 
 /// Ссылка на странице — в координатах экрана, как строки текстового слоя.
@@ -354,7 +371,11 @@ fn guessed_links(lines: &[TextLine], stored: &[(Rect, LinkTarget)]) -> Vec<Guess
 /// Общая для просмотрщика и для [`autolink`]: одно правило «что считать
 /// адресом» на оба места, иначе кнопка «сделать ссылками» делала бы ссылками
 /// не то, что просмотрщик уже показывал ссылками.
-fn collect(page: &PdfPage, lines: &[TextLine]) -> (Vec<(Rect, LinkTarget)>, Vec<Guessed>) {
+fn collect(
+    doc: &PdfDocument,
+    page: &PdfPage,
+    lines: &[TextLine],
+) -> (Vec<(Rect, LinkTarget)>, Vec<Guessed>) {
     let mut stored = Vec::new();
     for link in page.links().iter() {
         let Ok(bounds) = link.rect() else { continue };
@@ -364,7 +385,7 @@ fn collect(page: &PdfPage, lines: &[TextLine]) -> (Vec<(Rect, LinkTarget)>, Vec<
             bounds.right().value,
             bounds.top().value,
         );
-        if let Some(target) = target_of(&link) {
+        if let Some(target) = target_of(doc, &link) {
             stored.push((rect, target));
         }
     }
@@ -375,22 +396,64 @@ fn collect(page: &PdfPage, lines: &[TextLine]) -> (Vec<(Rect, LinkTarget)>, Vec<
 
 /// Действие ссылки: адрес или страница. Прочее (запуск, JavaScript, чужой
 /// файл) не показываем вовсе — щёлкать по нему незачем.
-fn target_of(link: &PdfLink) -> Option<LinkTarget> {
+fn target_of(doc: &PdfDocument, link: &PdfLink) -> Option<LinkTarget> {
     if let Some(action) = link.action() {
         if let Some(uri) = action.as_uri_action() {
             return uri.uri().ok().map(|uri| LinkTarget::Uri { uri });
         }
         if let Some(local) = action.as_local_destination_action() {
-            let index = local.destination().ok()?.page_index().ok()?;
-            return Some(LinkTarget::Page {
-                page: index as u32 + 1,
-            });
+            return destination_target(doc, &local.destination().ok()?);
         }
     }
-    let index = link.destination()?.page_index().ok()?;
+    destination_target(doc, &link.destination()?)
+}
+
+/// Место назначения: страница и точка на ней.
+fn destination_target(doc: &PdfDocument, destination: &PdfDestination) -> Option<LinkTarget> {
+    let index = destination.page_index().ok()?;
+    let top = destination_top(doc, index, destination);
     Some(LinkTarget::Page {
         page: index as u32 + 1,
+        top,
     })
+}
+
+/// Точка назначения на экране: пункты от верхнего края целевой страницы.
+///
+/// Назначение умеет указывать и на конкретное место — рисунок, таблицу, строку.
+/// Без точки страница открывается с начала, и человек ищет нужное место сам.
+fn destination_top(doc: &PdfDocument, index: i32, destination: &PdfDestination) -> Option<f32> {
+    let point = match destination.view_settings().ok()? {
+        // XYZ: точка известна целиком — её и переводим на экран.
+        PdfDestinationViewSettings::SpecificCoordinatesAndZoom(x, y, _) => match (x, y) {
+            (Some(x), Some(y)) => Point::At(x.value, y.value),
+            // Горизонталь не задан, вертикаль — есть: место найти можно,
+            // прокрутка по горизонтали нам и не нужна.
+            (None, Some(y)) => Point::Top(y.value),
+            // Точки нет вовсе — страница открывается с начала.
+            _ => return None,
+        },
+        // FitH: известен только верхний край страницы.
+        PdfDestinationViewSettings::FitPageHorizontallyToWindow(y) => Point::Top(y?.value),
+        _ => return None,
+    };
+    let target = doc.pages().get(index).ok()?;
+    let display = PageDisplay::of(&target);
+    match point {
+        Point::At(x, y) => {
+            let (_, top) = display.to_display(x, y);
+            Some(top)
+        }
+        Point::Top(y) => {
+            // На повёрнутой странице вертикаль — чужая ось, и верхний край
+            // сюда не перевести: прокрутка к началу страницы лучше, чем мимо.
+            if display.rotation == 90 || display.rotation == 270 {
+                return None;
+            }
+            let (_, top) = display.to_display(0.0, y);
+            Some(top)
+        }
+    }
 }
 
 fn overlaps(a: &Rect, b: &Rect) -> bool {
@@ -402,11 +465,12 @@ fn overlaps(a: &Rect, b: &Rect) -> bool {
 /// `to_display` — пересчёт текстового слоя, тот же самый: ссылка обязана лечь
 /// ровно на свой текст и на повёрнутой странице.
 pub fn page_links(
+    doc: &PdfDocument,
     page: &PdfPage,
     lines: &[TextLine],
     to_display: impl Fn(f32, f32) -> (f32, f32),
 ) -> Vec<PageLinkBox> {
-    let (stored, guessed) = collect(page, lines);
+    let (stored, guessed) = collect(doc, page, lines);
     let place = |rect: Rect, target: LinkTarget, stored: bool| {
         let (ax, ay) = to_display(rect.x0, rect.y1);
         let (bx, by) = to_display(rect.x1, rect.y0);
@@ -440,8 +504,12 @@ pub fn page_links(
 /// слова попали в ссылку, и оборачивает их в разметку. Пересчёт на экран был
 /// бы лишним — рамки нужны в тех же координатах, что и строки текстового
 /// слоя.
-pub fn page_link_targets(page: &PdfPage, lines: &[TextLine]) -> Vec<(Rect, LinkTarget)> {
-    let (stored, guessed) = collect(page, lines);
+pub fn page_link_targets(
+    doc: &PdfDocument,
+    page: &PdfPage,
+    lines: &[TextLine],
+) -> Vec<(Rect, LinkTarget)> {
+    let (stored, guessed) = collect(doc, page, lines);
     stored
         .into_iter()
         .chain(guessed.into_iter().flat_map(|link| {
@@ -483,9 +551,9 @@ fn check_target(target: &LinkTarget, pages: u32) -> AppResult<()> {
         LinkTarget::Uri { uri } if !is_safe_uri(uri) => Err(AppError::msg(
             "Ссылка должна начинаться с http://, https:// или mailto:",
         )),
-        LinkTarget::Page { page } if *page == 0 || *page > pages => Err(AppError::msg(format!(
-            "Страницы {page} нет: в документе {pages}"
-        ))),
+        LinkTarget::Page { page, .. } if *page == 0 || *page > pages => Err(AppError::msg(
+            format!("Страницы {page} нет: в документе {pages}"),
+        )),
         _ => Ok(()),
     }
 }
@@ -516,7 +584,7 @@ fn link_annotation(
                 "URI" => Object::string_literal(ascii_uri(uri)),
             },
         ),
-        LinkTarget::Page { page } => annotation.set(
+        LinkTarget::Page { page, .. } => annotation.set(
             "Dest",
             vec![
                 Object::Reference(page_ids[(*page - 1) as usize]),
@@ -590,7 +658,7 @@ pub fn add_link(
 
     Ok(OpOutcome::single(output, total, timer.ms()).note(match target {
         LinkTarget::Uri { uri } => format!("Ссылка на {uri}"),
-        LinkTarget::Page { page } => format!("Ссылка на страницу {page}"),
+        LinkTarget::Page { page, .. } => format!("Ссылка на страницу {page}"),
     }))
 }
 
@@ -639,7 +707,7 @@ pub fn add_link_rects(
 
     Ok(OpOutcome::single(output, total, timer.ms()).note(match target {
         LinkTarget::Uri { uri } => format!("Ссылка на {uri}"),
-        LinkTarget::Page { page } => format!("Ссылка на страницу {page}"),
+        LinkTarget::Page { page, .. } => format!("Ссылка на страницу {page}"),
     }))
 }
 
@@ -817,7 +885,7 @@ pub fn autolink(source: &SourceRef, output: &Path) -> AppResult<AutolinkReport> 
         for number in targets {
             let page = document.pages().get((number - 1) as i32)?;
             let lines = info::page_text_lines(&page)?;
-            let (_, guessed) = collect(&page, &lines);
+            let (_, guessed) = collect(&document, &page, &lines);
             if !guessed.is_empty() {
                 // Адрес, перенесённый на другую строку, пишется двумя
                 // аннотациями: на каждую строку — по одной, адрес у них общий.

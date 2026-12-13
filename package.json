@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "lint": "tsc --noEmit && node scripts/check-types-sync.mjs && node scripts/check-lang.mjs",
+    "lint": "tsc --noEmit && node scripts/check-types-sync.mjs && node scripts/check-lang.mjs && node scripts/check-page-revision.mjs",
     "lint:eslint": "eslint . --max-warnings 0",
     "setup:pdfium": "powershell -ExecutionPolicy Bypass -File ./scripts/fetch-pdfium.ps1",
     "build:twain": "powershell -ExecutionPolicy Bypass -File ./scripts/build-twain-worker.ps1",

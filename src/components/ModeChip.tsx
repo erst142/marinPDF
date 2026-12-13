@@ -239,7 +239,7 @@ function QrVariants() {
       }));
     if (items.length === 0) {
       notify({
-        kind: 'info',
+        kind: 'error',
         title: t('shell.modeChip.qr.noLinks'),
         detail: t('shell.modeChip.qr.noLinksDetail'),
       });

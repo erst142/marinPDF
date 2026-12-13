@@ -164,7 +164,7 @@ export async function extractPageImages(
   const list = await api.editorListImages(source, page).catch(() => [] as PageImage[]);
   if (list.length === 0) {
     notify({
-      kind: 'info',
+      kind: 'error',
       title: translate('editor.image.none.title', { page }),
       detail: translate('editor.image.none.detail'),
     });
@@ -338,7 +338,7 @@ export function EditorLayer({
       // остальные блоки страницы правятся как обычно.
       notify({
         id: 'frame-not-editable',
-        kind: 'info',
+        kind: 'error',
         title: t('editor.text.notEditable.title'),
         detail: frame.fontFamily
           ? t('editor.text.notEditable.withFont', { font: frame.fontFamily })
@@ -385,7 +385,7 @@ export function EditorLayer({
     const done = report as TextFrameReport | null;
     if (done?.overflow) {
       notify({
-        kind: 'info',
+        kind: 'error',
         title: t('editor.text.overflow.title'),
         detail: t('editor.text.overflow.detail'),
       });
@@ -396,14 +396,14 @@ export function EditorLayer({
       // Шрифт блока не читается: весь текст набран системным шрифтом. Это не
       // «часть текста», поэтому и сообщение другое.
       notify({
-        kind: 'info',
+        kind: 'warning',
         title: t('editor.text.blockFontUnreadable.title'),
         detail: t('editor.text.blockFontUnreadable.detail'),
       });
     } else if (done && done.replacedSpans > 0) {
       const letters = done.missingGlyphs.join(' ');
       notify({
-        kind: 'info',
+        kind: 'warning',
         title: t('editor.text.fontSwapped.title'),
         detail: letters
           ? t('editor.text.fontSwapped.detail', { letters })
@@ -423,7 +423,7 @@ export function EditorLayer({
       const found = await api.editorRecognizeFrameText(source(), number, frame.bbox);
       if (!found.text.trim()) {
         notify({
-          kind: 'info',
+          kind: 'error',
           title: t('editor.text.recognize.empty.title'),
           detail: t('editor.text.recognize.empty.detail'),
         });
@@ -599,7 +599,7 @@ export function EditorLayer({
     const done = report as Awaited<ReturnType<typeof api.editorReplaceImage>> | null;
     if (done && done.untouchedPages > 0) {
       notify({
-        kind: 'info',
+        kind: 'warning',
         title: t('editor.image.replaced.title'),
         detail: t('editor.image.replaced.detail', { count: done.untouchedPages }),
       });
@@ -670,7 +670,7 @@ export function EditorLayer({
     const done = report as Awaited<ReturnType<typeof api.editorRemoveImage>> | null;
     if (done && !done.dropped) {
       notify({
-        kind: 'info',
+        kind: 'error',
         title: t('editor.image.removed.title'),
         detail: t('editor.image.removed.detail'),
       });
@@ -850,7 +850,7 @@ export function EditorLayer({
       setFresh({ name: done.name, rect: done.rect });
       notify({
         id: 'image-inserted',
-        kind: 'info',
+        kind: 'success',
         title: t('editor.image.inserted.title'),
         detail: t('editor.image.inserted.detail'),
       });
@@ -891,14 +891,14 @@ export function EditorLayer({
     const done = report as Awaited<ReturnType<typeof api.editorInsertText>> | null;
     if (done?.addedPages) {
       notify({
-        kind: 'info',
+        kind: 'error',
         title: t('editor.text.block.overflow.title'),
         detail: t('editor.text.block.overflow.pages', { count: done.addedPages }),
       });
     }
     if (done?.remainder) {
       notify({
-        kind: 'info',
+        kind: 'error',
         title: t('editor.text.block.overflow.title'),
         detail: t('editor.text.block.overflow.remainder', {
           text: `${done.remainder.slice(0, 120)}${done.remainder.length > 120 ? '…' : ''}`,

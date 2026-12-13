@@ -183,7 +183,7 @@ export function ScanDialog({
         if (cancelled) return;
         setCaps(null);
         notify({
-          kind: 'info',
+          kind: 'error',
           title: t("dialogs.scan.capsFailed"),
           detail: error instanceof Error ? error.message : String(error),
         });

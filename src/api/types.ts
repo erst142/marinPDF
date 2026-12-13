@@ -600,6 +600,7 @@ export type PiiPreset =
   | 'bank-card'
   | 'bank-account'
   | 'full-name-ru'
+  | 'full-name-lat'
   | 'birth-date'
   | 'ip-address';
 
@@ -629,11 +630,27 @@ export interface RedactOptions {
   skipBoxes?: boolean;
 }
 
+/**
+ * Рамка находки в координатах экрана: от левого верхнего угла страницы.
+ *
+ * Ядро считает рамки и в своих координатах (начало — левый нижний угол), и в
+ * экранных: с поворотом `/Rotate` и от левого верхнего угла. На листе рисуют
+ * вторые.
+ */
+export interface RedactionZone {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export interface RedactionHit {
   page: number;
   preview: string;
   source: string;
   rect: BoxRect;
+  /** Где находка лежит на экране; `null` — посчитать нечем. */
+  display: RedactionZone | null;
 }
 
 /** Находка вне листа: закладка, свойство, XMP, ссылка, примечание, вложение,
@@ -1224,8 +1241,16 @@ export interface QrLinkItem {
   uri: string;
 }
 
-/** Куда ведёт ссылка: адрес или страница этого же документа. */
-export type LinkTarget = { kind: 'uri'; uri: string } | { kind: 'page'; page: number };
+/**
+ * Куда ведёт ссылка: адрес или страница этого же документа.
+ *
+ * У страницы может быть точка — назначение умеет указывать на конкретное
+ * место (рисунок, таблицу, строку). Точка — в пунктах от верхнего края
+ * страницы; без неё страница открывается с начала.
+ */
+export type LinkTarget =
+  | { kind: 'uri'; uri: string }
+  | { kind: 'page'; page: number; top?: number | null };
 /** Ссылка на странице — в тех же координатах, что строки текстового слоя. */
 export interface PageLinkBox {
   left: number;

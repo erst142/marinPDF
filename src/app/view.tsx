@@ -18,7 +18,7 @@ import {
   type ReactNode,
 } from 'react';
 
-import type { QrCodeHit, SearchHit } from '../api/types';
+import type { QrCodeHit, RedactionHit, SearchHit } from '../api/types';
 import { fontCss, fontName } from './fonts';
 import { modalOpen, topModal } from './modals';
 import { useSettings } from './settings';
@@ -323,11 +323,17 @@ export const NOTE_BACKGROUNDS = [
   '#ffffff',
 ] as const;
 
-/** Палитра маркера: полупрозрачные заливки, сквозь которые виден текст. */
+/**
+ * Палитра маркера: полупрозрачные заливки, сквозь которые виден текст.
+ *
+ * Жёлтого здесь нет: он закреплён за примечаниями (см. `editor/review.rs`),
+ * иначе подсветка правки и подсветка комментария выглядели бы одинаково, а
+ * это ровно то, что человек должен различать с первого взгляда. Первым идёт
+ * голубой: на нём правка заметнее жёлтого комментария.
+ */
 export const HIGHLIGHT_COLORS = [
-  '#ffd400',
-  '#8bf34a',
   '#4ad3ff',
+  '#8bf34a',
   '#ff8ad8',
   '#ff7a45',
   '#c084fc',
@@ -432,6 +438,13 @@ export interface ViewValue {
    */
   searchCursor: number;
   /**
+   * Находки скрытия данных — рамки в пунктах от левого верхнего угла страницы.
+   *
+   * Живут в состоянии вида, а не в панели: панель «Скрыть данные» их
+   * находит, а просмотрщик показывает, где именно нашлось.
+   */
+  redactionHits: RedactionHit[];
+  /**
    * Запрос на показ свойств документа: пункт контекстного меню на листе просит
    * открыть их, а левая панель превращает запрос в свою вкладку и снимает его.
    * Свойства живут в левой панели — отдельной колонки справа нет.
@@ -512,6 +525,8 @@ export interface ViewValue {
   setSearchHits: (hits: SearchHit[]) => void;
   /** Какой совпадение считать текущим. */
   setSearchCursor: (index: number) => void;
+  /** Находки скрытия данных: что предпросмотр нашёл на листах. */
+  setRedactionHits: (hits: RedactionHit[]) => void;
   /** Просит показать свойства (`true`) или снимает запрос (`false`). */
   setPropertiesRequested: (requested: boolean) => void;
   setMarkupStyle: (change: Partial<MarkupStyle>) => void;
@@ -673,6 +688,7 @@ export function ViewProvider({ children }: { children: ReactNode }) {
   // `-1` — совпадение ещё ни одно не показано: человек нашёл запрос, но ещё
   // не перешёл ни к одному из них.
   const [searchCursor, setSearchCursor] = useState(-1);
+  const [redactionHits, setRedactionHits] = useState<RedactionHit[]>([]);
   // Не «открыто», а «запрошено»: свойства показывает левая панель, и она же
   // снимает запрос, когда открывает свою вкладку.
   const [propertiesRequested, setPropertiesRequested] = useState(false);
@@ -1044,6 +1060,7 @@ export function ViewProvider({ children }: { children: ReactNode }) {
       search,
       searchHits,
       searchCursor,
+      redactionHits,
       propertiesRequested,
       markupStyle,
       cropDraft,
@@ -1069,6 +1086,7 @@ export function ViewProvider({ children }: { children: ReactNode }) {
       setSearch,
       setSearchHits,
       setSearchCursor,
+      setRedactionHits,
       setPropertiesRequested,
       setMarkupStyle,
       setCropDraft,
@@ -1104,6 +1122,7 @@ export function ViewProvider({ children }: { children: ReactNode }) {
       search,
       searchHits,
       searchCursor,
+      redactionHits,
       propertiesRequested,
       markupStyle,
       cropDraft,

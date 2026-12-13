@@ -33,6 +33,9 @@
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { t } from '../lang/core';
 
+// Номер версии страницы живёт в своём модуле: там же и правило «он обязан
+// только расти», и сторож на него (`api/revision`, `scripts/check-page-revision.mjs`).
+import { revisionOf } from './revision';
 import type { BoxRect, PageTextLayer } from './types';
 
 /** Имя схемы. Обязано совпадать с `pageproto::SCHEME` и с политикой в `tauri.conf.json`. */
@@ -52,40 +55,6 @@ function origin(): string {
     }
   }
   return cachedOrigin;
-}
-
-/**
- * Номер правки в адресе страницы.
- *
- * Ядро отвечает на картинки и слои с заголовком `no-store`: кэш держит оно
- * само, а не браузер. Поэтому, когда файл под пропуском меняется, адрес
- * страницы должен стать другим — иначе браузер не спросит заново, а ядро
- * отдаст ему картинку прежнего состояния.
- *
- * Номер растёт только у страниц, которых коснулась правка: адреса остальных
- * остаются прежними, и их картинки приходят из кэша ядра сразу.
- */
-const generations = new Map<string, number>();
-const revisions = new Map<string, Map<number, number>>();
-
-function revisionOf(token: string, page: number): number {
-  return (generations.get(token) ?? 0) + (revisions.get(token)?.get(page) ?? 0);
-}
-
-/**
- * Отмечает страницы, которые надо запросить заново.
- *
- * `null` — правка могла коснуться любой страницы: меняются все адреса.
- */
-export function invalidatePages(token: string, pages: number[] | null): void {
-  if (!pages || pages.length === 0) {
-    generations.set(token, (generations.get(token) ?? 0) + 1);
-    revisions.delete(token);
-    return;
-  }
-  const map = revisions.get(token) ?? new Map<number, number>();
-  for (const page of pages) map.set(page, (map.get(page) ?? 0) + 1);
-  revisions.set(token, map);
 }
 
 /**

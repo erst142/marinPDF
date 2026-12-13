@@ -361,6 +361,13 @@ export function MarkupProvider({ children }: { children: ReactNode }) {
         if (!doc.info) return false;
 
         const written = new Set(unwritten.map((item) => item.id));
+        // Страницы, которых коснулась запись: перерисовывать нужно только их.
+        //
+        // Без этого кэш картинок сбрасывался целиком, и после каждого штриха
+        // заново растеризовались все видимые страницы: фигура «долго
+        // растрировалась» не потому, что писать было долго, а потому, что
+        // пересчитывался весь документ.
+        const touched = [...new Set(unwritten.map((item) => item.page))];
         const payload = unwritten.map((item) => ({
           // Идентификатор — метка записанного потока содержимого. По ней
           // элемент потом можно снять ластиком: поток с меткой отличается от
@@ -393,7 +400,7 @@ export function MarkupProvider({ children }: { children: ReactNode }) {
             },
             // Тихо: штрих кладётся в документ сам, и сообщение о ходе работы на
             // каждый из них превратило бы угол экрана в ленту новостей.
-            { quiet: true },
+            { quiet: true, pages: touched },
           );
         } catch (error) {
           // Ошибку самой записи `editInPlace` показывает сам; сюда доходит
@@ -418,7 +425,7 @@ export function MarkupProvider({ children }: { children: ReactNode }) {
               : '',
           ].filter(Boolean);
           notify({
-            kind: 'info',
+            kind: 'success',
             title: t('editor.markup.swept.title'),
             detail: t('editor.markup.swept.detail', { counts: counts.join(', ') }),
           });
@@ -516,6 +523,8 @@ export function MarkupProvider({ children }: { children: ReactNode }) {
       const doc = documentsRef.current.find((item) => item.id === docId);
       if (!doc) continue;
       const ids = new Set(marks.map((mark) => mark.id));
+      // Снятые метки лежат на своих страницах: перерисовываются только они.
+      const touched = [...new Set(marks.map((mark) => mark.page))];
       let done = false;
       try {
         done = await editInPlace(
@@ -526,7 +535,7 @@ export function MarkupProvider({ children }: { children: ReactNode }) {
           },
           // Тихо: снятие — это часть жеста ластика, а не отдельная команда.
           // Об ошибке `editInPlace` сообщает сам.
-          { quiet: true },
+          { quiet: true, pages: touched },
         );
       } catch (error) {
         notify({

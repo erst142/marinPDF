@@ -175,7 +175,7 @@ export function FindReplaceDialog({ onClose }: { onClose: () => void }) {
     const done = report as TextReplaceReport | null;
     if (done) {
       notify({
-        kind: done.replaced > 0 ? 'success' : 'info',
+        kind: done.replaced > 0 ? 'success' : 'error',
         title: t('editor.find.done', { count: done.replaced }),
         detail: done.skipped > 0 ? t('editor.find.skipped', { count: done.skipped }) : undefined,
       });
