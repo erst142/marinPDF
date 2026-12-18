@@ -121,6 +121,10 @@ pub enum Contract {
     /// пиксель для каждой точки выпрямленной страницы. По сетке страница
     /// переносится, и изогнутый лист становится плоским.
     Dewarp(DewarpContract),
+    /// Ориентация листа: классификатор угла поворота на 0, 90, 180 или 270.
+    PageOrientation(OrientationContract),
+    /// Ориентация строки текста: перевёрнута строка или нет (0 или 180).
+    TextlineOrientation(OrientationContract),
 }
 
 impl Contract {
@@ -133,6 +137,9 @@ impl Contract {
             Contract::Firefox => Capability::Translate,
             Contract::DocLayout => Capability::Layout,
             Contract::Dewarp(_) => Capability::Dewarp,
+            Contract::PageOrientation(_) | Contract::TextlineOrientation(_) => {
+                Capability::Orientation
+            }
         }
     }
 
@@ -143,7 +150,9 @@ impl Contract {
             | Contract::DocumentMask(_)
             | Contract::PpocrDet(_)
             | Contract::DocLayout
-            | Contract::Dewarp(_) => &[Role::Model],
+            | Contract::Dewarp(_)
+            | Contract::PageOrientation(_)
+            | Contract::TextlineOrientation(_) => &[Role::Model],
             Contract::PpocrRec(_) => &[Role::Model, Role::Dict],
             Contract::Marian | Contract::M2m100 | Contract::Nllb(_) => {
                 &[Role::Config, Role::Tokenizer, Role::Encoder, Role::Decoder]
@@ -167,6 +176,8 @@ impl Contract {
             Contract::Firefox => "firefox-translations",
             Contract::DocLayout => "doc-layout",
             Contract::Dewarp(_) => "dewarp",
+            Contract::PageOrientation(_) => "page-orientation",
+            Contract::TextlineOrientation(_) => "textline-orientation",
         }
     }
 
@@ -439,6 +450,77 @@ impl Default for DewarpContract {
             width: dewarp_width(),
             order: bgr(),
             value_range: zero_one(),
+        }
+    }
+}
+
+/// Классификатор ориентации: на сколько четвертей оборота повёрнут лист.
+///
+/// ## Что значит угол
+///
+/// Модель отвечает не «на сколько повернуть», а «на сколько уже повёрнут»:
+/// официальный пример PaddleOCR — страница, перевёрнутая на 180 градусов, —
+/// получает метку «180». Поэтому, чтобы поставить лист ровно, поворот
+/// применяется противоположный: `четверти = (4 − угол) mod 4`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OrientationContract {
+    /// Высота входа: у классификатора листа 224, у классификатора строки 80.
+    #[serde(default = "orientation_height")]
+    pub height: u32,
+    /// Ширина входа: 224 у листа, 160 у строки.
+    #[serde(default = "orientation_width")]
+    pub width: u32,
+    /// Как картинка вписывается во вход.
+    #[serde(default = "orientation_fit")]
+    pub fit: OrientationFit,
+    /// Короткая сторона, до которой уменьшается картинка перед вырезом
+    /// середины. Ноль — не уменьшать, а растянуть.
+    #[serde(default)]
+    pub short_side: u32,
+    /// Углы по часовой стрелке — по одному на класс, в том же порядке, в каком
+    /// модель их выдаёт.
+    #[serde(default = "orientation_angles")]
+    pub angles: Vec<u32>,
+}
+
+/// Как вписать картинку во вход модели.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OrientationFit {
+    /// Уменьшить по короткой стороне и вырезать середину. Так ждёт
+    /// классификатор листа: короткая сторона 256, вырез 224×224.
+    Crop,
+    /// Растянуть на весь вход. Так ждёт классификатор строки: 80×160.
+    Stretch,
+}
+
+fn orientation_height() -> u32 {
+    224
+}
+
+fn orientation_width() -> u32 {
+    224
+}
+
+fn orientation_fit() -> OrientationFit {
+    OrientationFit::Crop
+}
+
+fn orientation_angles() -> Vec<u32> {
+    vec![0, 90, 180, 270]
+}
+
+// Вручную: производный `Default` не смотрел бы в `#[serde(default = "…")]`,
+// а правило проекта требует писать его теми же функциями (см. CLAUDE.md).
+impl Default for OrientationContract {
+    fn default() -> OrientationContract {
+        OrientationContract {
+            height: orientation_height(),
+            width: orientation_width(),
+            fit: orientation_fit(),
+            short_side: 0,
+            angles: orientation_angles(),
         }
     }
 }

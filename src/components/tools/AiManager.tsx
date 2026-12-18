@@ -86,6 +86,7 @@ import {
   Pencil,
   Plug,
   RefreshCw,
+  RotateCw,
   ScanText,
   Server,
   Sparkles,
@@ -138,6 +139,7 @@ const CATEGORIES: { id: AiCapability; label: MessageKey; icon: ReactNode }[] = [
   { id: 'page-detection', label: 'tools.ai.categoryPageDetection', icon: <Crop className="h-4 w-4" /> },
   { id: 'layout', label: 'tools.ai.categoryLayout', icon: <FileText className="h-4 w-4" /> },
   { id: 'dewarp', label: 'tools.ai.categoryDewarp', icon: <FoldHorizontal className="h-4 w-4" /> },
+  { id: 'orientation', label: 'tools.ai.categoryOrientation', icon: <RotateCw className="h-4 w-4" /> },
 ];
 
 /** Что окно обещает человеку в каждой категории. */
@@ -147,6 +149,7 @@ const CAPABILITY_NOTE: Record<AiCapability, MessageKey> = {
   'page-detection': 'tools.ai.notePageDetection',
   layout: 'tools.ai.noteLayout',
   dewarp: 'tools.ai.noteDewarp',
+  orientation: 'tools.ai.noteOrientation',
 };
 
 /** Приговор о совместимости — цвет и короткая подпись. */

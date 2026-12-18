@@ -588,6 +588,9 @@ fn unload(entry: &catalog::CatalogEntry) {
         Contract::Firefox => crate::fxengine::unload_by_id(&entry.id),
         Contract::DocLayout => crate::ops::layout_ai::unload(),
         Contract::Dewarp(_) => crate::scan::ai_page::unload(&entry.id),
+        // Ориентация: лист и строки держат свои сессии.
+        Contract::PageOrientation(_) => crate::scan::orient_ai::unload(&entry.id),
+        Contract::TextlineOrientation(_) => crate::ppocr::line_ori::unload(&entry.id),
         // Пары Opus-MT снимает `nmt::remove` выше, вместе с папкой.
         Contract::Marian => {}
     }

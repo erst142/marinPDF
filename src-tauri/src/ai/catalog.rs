@@ -51,15 +51,18 @@ pub enum Capability {
     Layout,
     /// Выпрямление изогнутого листа.
     Dewarp,
+    /// Ориентация: на сколько повёрнут лист и на сколько перевёрнута строка.
+    Orientation,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 5] = [
+    pub const ALL: [Capability; 6] = [
         Capability::Translate,
         Capability::Ocr,
         Capability::PageDetection,
         Capability::Layout,
         Capability::Dewarp,
+        Capability::Orientation,
     ];
 
     /// Начало идентификатора записей этой способности.
@@ -70,6 +73,7 @@ impl Capability {
             Capability::PageDetection => "detect/",
             Capability::Layout => "layout/",
             Capability::Dewarp => "dewarp/",
+            Capability::Orientation => "orientation/",
         }
     }
 }
@@ -123,6 +127,12 @@ pub struct RawModel {
     files: Vec<RawFile>,
     #[serde(default)]
     languages: Vec<String>,
+    /// Детектор, с которым этот распознаватель работает в паре.
+    ///
+    /// У PP-OCR линейки разошлись: распознаватель v3 взят из своего набора,
+    /// и детектор v5 с ним работает хуже. Пусто — подходит любой детектор.
+    #[serde(default)]
+    detector: Option<String>,
     #[serde(default)]
     recommended: bool,
 }
@@ -166,6 +176,8 @@ pub struct ModelSpec {
     pub dir: String,
     pub files: Vec<ModelFile>,
     pub languages: Vec<String>,
+    /// Свой детектор для пары с распознавателем — см. [`RawModel::detector`].
+    pub detector: Option<String>,
     pub recommended: bool,
 }
 
@@ -307,6 +319,20 @@ fn validate(raw: RawModel, strictness: Strictness) -> Result<ModelSpec, String> 
         ));
     }
 
+    // Свой детектор распознавателя: идентификатор из каталога, а не слово.
+    // Опечатка здесь стоила бы распознавания в чужой паре — молча и незаметно.
+    let detector = match raw.detector.as_deref().map(str::trim) {
+        Some(id) if !id.is_empty() => {
+            if !id.starts_with("ocr/") || !is_slug(&id["ocr/".len()..]) {
+                return Err(format!(
+                    "детектор «{id}» должен называться как «ocr/имя-детектора»"
+                ));
+            }
+            Some(id.to_string())
+        }
+        _ => None,
+    };
+
     let mut languages: Vec<String> = raw
         .languages
         .iter()
@@ -350,6 +376,7 @@ fn validate(raw: RawModel, strictness: Strictness) -> Result<ModelSpec, String> 
         dir,
         files,
         languages,
+        detector,
         recommended: raw.recommended,
     })
 }
@@ -437,6 +464,8 @@ pub struct CatalogEntry {
     pub pair: Option<(String, String)>,
     /// Языки модели: у пары — оба, у распознавателя и многоязычной — все.
     pub languages: Vec<String>,
+    /// Детектор, с которым распознаватель работает в паре.
+    pub detector: Option<String>,
     /// Папка внутри папки моделей — по ней её находит перенос.
     pub relative_dir: String,
     /// Куда модель кладётся.
@@ -472,6 +501,7 @@ impl CatalogEntry {
             base_url: spec.base_url,
             files: spec.files,
             languages: spec.languages,
+            detector: spec.detector,
             recommended: spec.recommended,
         }
     }
@@ -554,6 +584,7 @@ pub fn entries(capability: Capability) -> Vec<CatalogEntry> {
                         sha256: None,
                     })
                     .collect(),
+                detector: None,
                 // В каталоге объём в мегабайтах — он же показывается до
                 // загрузки. Точную величину узнаёт сама загрузка запросом
                 // `HEAD`, но до неё надо что-то показать.
@@ -676,6 +707,26 @@ mod tests {
                     "код «{code}» должен называть и язык, и письмо"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_recogniser_points_at_a_detector_that_exists() {
+        // Поле «свой детектор» — это ссылка на другую запись каталога. Ссылка
+        // в пустоту не сломала бы разбор, но подставила бы чужой детектор
+        // молча: человек скачал арабский, а работал детектор от другой линейки.
+        let all: Vec<CatalogEntry> = Capability::ALL.into_iter().flat_map(entries).collect();
+        for entry in &all {
+            let Some(id) = entry.detector.as_deref() else {
+                continue;
+            };
+            let paired = all.iter().find(|other| other.id == id);
+            assert!(paired.is_some(), "{} ссылается на несуществующий детектор {id}", entry.id);
+            assert!(
+                matches!(paired.map(|other| &other.contract), Some(Contract::PpocrDet(_))),
+                "{} ссылается не на детектор: {id}",
+                entry.id
+            );
         }
     }
 

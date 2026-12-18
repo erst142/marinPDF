@@ -14,6 +14,7 @@
 //! годами отлаженным кодом; чистые Rust-решения (`pdf-extract`) не дают
 //! координат и ломаются на составных шрифтах.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use pdfium_render::prelude::*;
@@ -1304,22 +1305,29 @@ pub fn lines_by_direction_with_columns_in(
         // Настоящие ячейки по заливкам: слова внутри ячейки не ищут ни
         // межколонников, ни виртуальных столбцов — ячейка важнее догадок.
         let mut tables = filled_tables(grids, direction, &group);
-        let taken: Vec<(usize, usize)> = tables
-            .iter()
-            .flat_map(|table| table.cells.iter().flat_map(|cell| cell.refs.iter().copied()))
-            .collect();
+        // Слова, занятые уже найденными таблицами. Список растёт по мере
+        // поиска: иначе две таблицы занимают одно слово, и слой отдаёт его
+        // дважды — второй раз в строке соседней ячейки. Выделение по словам
+        // тогда захватывает чужое, а копирование повторяет слова.
+        let mut taken: Vec<(usize, usize)> = refs_of(&tables);
         // Таблицы страницы: их слова не ищут колонок, а читаются построчно.
         // Слова занятые настоящими ячейками, из них убираются: иначе слой
         // отдаст их дважды.
-        tables.extend(detect_tables(&group, &taken));
+        let by_rows = detect_tables(&group, &taken);
+        taken.extend(refs_of(&by_rows));
+        tables.extend(by_rows);
         // Таблицы по заливкам — те же, что видит перевод. Слова, занятые
         // таблицей по строкам, из них убираются: иначе слой отдаст их дважды.
-        tables.extend(fill_tables(regions, direction, &group, &taken));
+        let by_fills = fill_tables(regions, direction, &group, &taken);
+        taken.extend(refs_of(&by_fills));
+        tables.extend(by_fills);
         let mut group_columns = split_columns(&mut group, &tables);
         for rect in group_columns.iter_mut() {
             *rect = direction.from_line_space(*rect);
         }
         columns.extend(group_columns);
+        // Одно слово — одно место в слое.
+        group = dedup_words(group);
         for mut line in group {
             line.rect = direction.from_line_space(line.rect);
             for word in line.words.iter_mut() {
@@ -1332,6 +1340,40 @@ pub fn lines_by_direction_with_columns_in(
         }
     }
     (lines, columns)
+}
+
+/// Одно слово — одно место в слое.
+///
+/// Таблицу находят двумя способами — по сетке и по заливкам, — и её слова
+/// попадают в слой дважды: второй раз в строке соседней ячейки. Выделение по
+/// словам тогда тянет за собой чужое, а копирование повторяет слова. Совпадение
+/// по тексту и рамке — это одно и то же слово, а не два.
+fn dedup_words(lines: Vec<TextLine>) -> Vec<TextLine> {
+    let mut seen: HashSet<(String, i32, i32, i32, i32)> = HashSet::new();
+    let mut out: Vec<TextLine> = Vec::with_capacity(lines.len());
+    for mut line in lines {
+        let mut kept: Vec<Word> = Vec::with_capacity(line.words.len());
+        for word in line.words.drain(..) {
+            let key = (
+                word.text.clone(),
+                (word.rect.x0 * 10.0).round() as i32,
+                (word.rect.y0 * 10.0).round() as i32,
+                (word.rect.x1 * 10.0).round() as i32,
+                (word.rect.y1 * 10.0).round() as i32,
+            );
+            if seen.insert(key) {
+                kept.push(word);
+            }
+        }
+        if kept.is_empty() {
+            continue;
+        }
+        let rect = rect_of(&kept);
+        line.words = kept;
+        line.rect = rect;
+        out.push(line);
+    }
+    out
 }
 
 /// Таблица страницы: ячейки в табличном порядке.
@@ -1362,9 +1404,6 @@ struct TableCell {
     refs: Vec<(usize, usize)>,
 }
 
-/// Ячейки на одной высоте считаются одной строкой таблицы.
-const CELL_ROW_TOLERANCE: f32 = 6.0;
-
 /// Края ячеек одного столбца совпадают в этих пределах.
 const CELL_COL_TOLERANCE: f32 = 2.0;
 
@@ -1386,22 +1425,10 @@ fn detect_tables(lines: &[TextLine], taken: &[(usize, usize)]) -> Vec<TableGrid>
             probe_row(line, &skip)
         })
         .collect();
-    // Таблица по коридорам: столбцы отстоят друг от друга пустыми полосами.
-    // Ею читается таблица, у которой столбец с длинным текстом: по правилу
-    // «ячейка — короткий текст» такой столбец в таблицу не попадал, и таблица
-    // читалась по столбцам — выделение по строке захватывало чужой столбец.
-    let mut found = regions::corridor_tables(&rows);
-    // Таблица по сетке — там, где коридоров не нашлось. Если обе нашли одно и
-    // то же место, верит коридор: он режет строки по настоящим промежуткам
-    // между ячейками, а сетка — по совпадению левых краёв.
-    for region in regions::grid_tables(&rows) {
-        let shadowed = found.iter().any(|known| {
-            overlap(&known.rect, &region.rect) && known.cells.len() >= region.cells.len()
-        });
-        if !shadowed {
-            found.push(region);
-        }
-    }
+    // Таблицы страницы: коридоры прежде сетки. Коридор режет строки по
+    // настоящим промежуткам между ячейками, а сетка — по совпадению левых
+    // краёв; и у коридора ячейка целиком, а у сетки — по кускам.
+    let found = regions::page_tables(&rows);
     found.into_iter()
         .filter_map(|region| grid_of(region, lines))
         .map(|mut table| {
@@ -1415,11 +1442,6 @@ fn detect_tables(lines: &[TextLine], taken: &[(usize, usize)]) -> Vec<TableGrid>
         })
         .filter(|table| table.cells.len() >= 4)
         .collect()
-}
-
-/// Пересекаются ли два прямоугольника.
-fn overlap(a: &Rect, b: &Rect) -> bool {
-    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 }
 
 /// Строка текста в виде строки для детектора таблиц.
@@ -1444,36 +1466,26 @@ fn probe_row(line: &TextLine, skip: &[usize]) -> regions::BorderlessRow {
     }
 }
 
+/// Строки страницы для детектора таблиц: слова с рамками и кеглем.
+///
+/// Тот же вид строки, что у детектора таблиц, — иначе редактор и слой страницы
+/// смотрели бы на таблицу разными глазами.
+pub(crate) fn probe_rows_of(lines: &[TextLine]) -> Vec<regions::BorderlessRow> {
+    lines.iter().map(|line| probe_row(line, &[])).collect()
+}
+
 /// Таблица по региону: ячейки с номерами строк и столбцов и слова в них.
 fn grid_of(region: regions::Region, lines: &[TextLine]) -> Option<TableGrid> {
     if region.cells.len() < 4 {
         return None;
     }
-    // Номера строк: ячейки по вертикали, сверху вниз.
-    let mut by_height: Vec<usize> = (0..region.cells.len()).collect();
-    by_height.sort_by(|a, b| {
-        let ya = (region.cells[*a].rect.y0 + region.cells[*a].rect.y1) / 2.0;
-        let yb = (region.cells[*b].rect.y0 + region.cells[*b].rect.y1) / 2.0;
-        yb.partial_cmp(&ya).unwrap_or(std::cmp::Ordering::Equal)
-    });
+    // Номера строк: ячейки по пересечению, сверху вниз. Ячейка, занятая
+    // несколькими строками, выше соседних и по середине не совпадает ни с
+    // одной: по середине строки таблицы не найти.
     let mut row_of = vec![0usize; region.cells.len()];
-    let mut rows: Vec<(f32, usize)> = Vec::new();
-    for index in by_height {
-        let rect = region.cells[index].rect;
-        let center = (rect.y0 + rect.y1) / 2.0;
-        match rows
-            .iter_mut()
-            .find(|(y, _)| (y - center).abs() <= CELL_ROW_TOLERANCE)
-        {
-            Some((y, row)) => {
-                *y = (*y + center) / 2.0;
-                row_of[index] = *row;
-            }
-            None => {
-                let row = rows.len();
-                rows.push((center, row));
-                row_of[index] = row;
-            }
+    for (row, members) in regions::cell_rows(&region.cells).iter().enumerate() {
+        for index in members {
+            row_of[*index] = row;
         }
     }
     // Номера столбцов: ячейки по горизонтали, слева направо.
@@ -1873,6 +1885,18 @@ fn column_for_table(split: &columns::Split, band: usize, index: usize, rect: Rec
         Some(last) if index > last => split.columns_of(band),
         _ => 0,
     }
+}
+
+/// Слова, занятые таблицами: каждое слово достаётся слою один раз.
+///
+/// Список растёт по мере поиска таблиц: найденная таблица забирает слова,
+/// и следующая их уже не получает. Иначе слово попадёт в слой дважды — из
+/// двух разных таблиц, — и порядок чтения разорвётся.
+fn refs_of(tables: &[TableGrid]) -> Vec<(usize, usize)> {
+    tables
+        .iter()
+        .flat_map(|table| table.cells.iter().flat_map(|cell| cell.refs.iter().copied()))
+        .collect()
 }
 
 /// Пометка таблицы у каждого слова: `0` — обычный текст, `n` — таблица
@@ -2479,6 +2503,17 @@ fn ruled_grids(page: &PdfPage, glyphs: &[Glyph]) -> Vec<regions::TableRegion> {
         .iter()
         .filter(|glyph| glyph.direction == Direction::Right)
         .map(|glyph| glyph.rect)
+        .collect();
+    // Длина границы — по высоте строки: у мелкого шрифта и границы короче,
+    // и порог в пунктах их отсекал.
+    let min_length = regions::rule_length_of(&words);
+    let verticals: Vec<regions::GridLine> = verticals
+        .into_iter()
+        .filter(|line| line.to - line.from >= min_length)
+        .collect();
+    let horizontals: Vec<regions::GridLine> = horizontals
+        .into_iter()
+        .filter(|line| line.to - line.from >= min_length)
         .collect();
     regions::detect_ruled_grid_cells(&verticals, &horizontals, &words)
 }

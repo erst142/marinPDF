@@ -83,6 +83,46 @@
       "recommended": true
     },
     {
+      "id": "ocr/ppocrv5-det-server",
+      "title": "PP-OCRv5 — поиск строк, точный",
+      "note": "Большой детектор: находит строки там, где лёгкий пропускает мелкий и бледный текст. Медленнее и занимает больше места, зато на сложном снимке читает лучше.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "ppocr-det"
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "ppocr/det-v5-server",
+      "files": [
+        {
+          "path": "detection/v5/det.onnx",
+          "role": "model",
+          "bytes": 88030804,
+          "sha256": "61824840edf6e74581898930b8091b1b2318f4b2705a2e8a40ad3de7ac480133"
+        }
+      ]
+    },
+    {
+      "id": "ocr/ppocrv3-det-mobile",
+      "title": "PP-OCRv3 — поиск строк для старых языков",
+      "note": "Лёгкий детектор для распознавателей PP-OCRv3: арабского, хинди, тамильского и телугу. С новыми распознавателями тоже работает, но хуже.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "ppocr-det"
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "ppocr/det-v3-mobile",
+      "files": [
+        {
+          "path": "detection/v3/det.onnx",
+          "role": "model",
+          "bytes": 2429873,
+          "sha256": "ee40e80071ba3a320d4efda75f3e22047a7d049e9bf7bcaaf9daea23fc21b935"
+        }
+      ]
+    },
+    {
       "id": "ocr/ppocrv5-rec-eslav",
       "title": "PP-OCRv5 — кириллица",
       "note": "Распознаёт русский, украинский, белорусский и болгарский текст вместе с латиницей. Сообщает уверенность по каждому слову.",
@@ -132,6 +172,308 @@
         }
       ],
       "languages": ["en"]
+    },
+    {
+      "id": "ocr/ppocrv5-rec-latin",
+      "title": "PP-OCRv5 — европейские языки",
+      "note": "Читает французский, немецкий, испанский, итальянский, польский, чешский, турецкий и ещё около тридцати языков латиницы.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "ppocr-rec",
+        "height": 48
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "ppocr/rec-v5-latin",
+      "files": [
+        {
+          "path": "languages/latin/rec.onnx",
+          "role": "model",
+          "bytes": 7862832,
+          "sha256": "614ffc2d6d3902d360fad7f1b0dd455ee45e877069d14c4e51a99dc4ef144409"
+        },
+        {
+          "path": "languages/latin/dict.txt",
+          "role": "dict",
+          "bytes": 1634
+        }
+      ],
+      "languages": [
+        "fr",
+        "de",
+        "es",
+        "it",
+        "pt",
+        "nl",
+        "pl",
+        "cs",
+        "sk",
+        "hr",
+        "bs",
+        "sr",
+        "sl",
+        "da",
+        "sv",
+        "no",
+        "is",
+        "et",
+        "lt",
+        "lv",
+        "hu",
+        "sq",
+        "cy",
+        "ga",
+        "tr",
+        "id",
+        "ms",
+        "af",
+        "sw",
+        "tl",
+        "uz",
+        "la"
+      ]
+    },
+    {
+      "id": "ocr/ppocrv5-rec-greek",
+      "title": "PP-OCRv5 — греческий",
+      "note": "Читает греческий текст вместе с латиницей.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "ppocr-rec",
+        "height": 48
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "ppocr/rec-v5-greek",
+      "files": [
+        {
+          "path": "languages/greek/rec.onnx",
+          "role": "model",
+          "bytes": 7791200,
+          "sha256": "13373f736dbb229e96945fc41c2573403d91503b0775c7b7294839e0c5f3a7a3"
+        },
+        {
+          "path": "languages/greek/dict.txt",
+          "role": "dict",
+          "bytes": 1103
+        }
+      ],
+      "languages": [
+        "el"
+      ]
+    },
+    {
+      "id": "ocr/ppocrv5-rec-thai",
+      "title": "PP-OCRv5 — тайский",
+      "note": "Читает тайский текст вместе с латиницей.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "ppocr-rec",
+        "height": 48
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "ppocr/rec-v5-thai",
+      "files": [
+        {
+          "path": "languages/thai/rec.onnx",
+          "role": "model",
+          "bytes": 7873480,
+          "sha256": "2b6e56b1872200349e227574c25aeb0e0f9af9b8356e9ff5f75ac543a535669a"
+        },
+        {
+          "path": "languages/thai/dict.txt",
+          "role": "dict",
+          "bytes": 1767
+        }
+      ],
+      "languages": [
+        "th"
+      ]
+    },
+    {
+      "id": "ocr/ppocrv5-rec-korean",
+      "title": "PP-OCRv5 — корейский",
+      "note": "Читает корейский текст вместе с латиницей.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "ppocr-rec",
+        "height": 48
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "ppocr/rec-v5-korean",
+      "files": [
+        {
+          "path": "languages/korean/rec.onnx",
+          "role": "model",
+          "bytes": 13401252,
+          "sha256": "322f140154c820fcb83c3d24cfe42c9ec70dd1a1834163306a7338136e4f1eaa"
+        },
+        {
+          "path": "languages/korean/dict.txt",
+          "role": "dict",
+          "bytes": 47451
+        }
+      ],
+      "languages": [
+        "ko"
+      ]
+    },
+    {
+      "id": "ocr/ppocrv5-rec-chinese",
+      "title": "PP-OCRv5 — китайский и японский",
+      "note": "Читает китайский и японский текст. Самая тяжёлая из языковых моделей: около 81 МБ.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "ppocr-rec",
+        "height": 48
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "ppocr/rec-v5-chinese",
+      "files": [
+        {
+          "path": "languages/chinese/rec.onnx",
+          "role": "model",
+          "bytes": 84468836,
+          "sha256": "26fa4f47060f58e25962b9af6beaee05c8182b90e026c4ecc6db165d9dfdc38a"
+        },
+        {
+          "path": "languages/chinese/dict.txt",
+          "role": "dict",
+          "bytes": 74012
+        }
+      ],
+      "languages": [
+        "zh",
+        "ja"
+      ]
+    },
+    {
+      "id": "ocr/ppocrv3-rec-arabic",
+      "title": "PP-OCRv3 — арабский",
+      "note": "Читает арабский, урду и персидский текст. Распознаватель старой линейки, работает с детектором v3.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "ppocr-rec",
+        "height": 48
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "ppocr/rec-v3-arabic",
+      "files": [
+        {
+          "path": "languages/arabic/rec.onnx",
+          "role": "model",
+          "bytes": 8978664,
+          "sha256": "7982d371612785238fd99080cff36354deaec84fdc6ff7da9c82af4243fa0c9a"
+        },
+        {
+          "path": "languages/arabic/dict.txt",
+          "role": "dict",
+          "bytes": 405
+        }
+      ],
+      "languages": [
+        "ar",
+        "ur",
+        "fa"
+      ],
+      "detector": "ocr/ppocrv3-det-mobile"
+    },
+    {
+      "id": "ocr/ppocrv3-rec-hindi",
+      "title": "PP-OCRv3 — хинди",
+      "note": "Читает хинди, маратхи, непали и санскрит. Распознаватель старой линейки, работает с детектором v3.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "ppocr-rec",
+        "height": 48
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "ppocr/rec-v3-hindi",
+      "files": [
+        {
+          "path": "languages/hindi/rec.onnx",
+          "role": "model",
+          "bytes": 8980224,
+          "sha256": "43df175fa3c877fbf7bcc4e5bd1e203e24ec450cd3ea96c9e802c86e39a4d4cf"
+        },
+        {
+          "path": "languages/hindi/dict.txt",
+          "role": "dict",
+          "bytes": 508
+        }
+      ],
+      "languages": [
+        "hi",
+        "mr",
+        "ne",
+        "sa"
+      ],
+      "detector": "ocr/ppocrv3-det-mobile"
+    },
+    {
+      "id": "ocr/ppocrv3-rec-tamil",
+      "title": "PP-OCRv3 — тамильский",
+      "note": "Читает тамильский текст. Распознаватель старой линейки, работает с детектором v3.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "ppocr-rec",
+        "height": 48
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "ppocr/rec-v3-tamil",
+      "files": [
+        {
+          "path": "languages/tamil/rec.onnx",
+          "role": "model",
+          "bytes": 8970084,
+          "sha256": "fba9a00af746c8f3ef4f091cf966880222cd7245a60f6a953670593630c0ca4f"
+        },
+        {
+          "path": "languages/tamil/dict.txt",
+          "role": "dict",
+          "bytes": 352
+        }
+      ],
+      "languages": [
+        "ta"
+      ],
+      "detector": "ocr/ppocrv3-det-mobile"
+    },
+    {
+      "id": "ocr/ppocrv3-rec-telugu",
+      "title": "PP-OCRv3 — телугу",
+      "note": "Читает телугу. Распознаватель старой линейки, работает с детектором v3.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "ppocr-rec",
+        "height": 48
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "ppocr/rec-v3-telugu",
+      "files": [
+        {
+          "path": "languages/telugu/rec.onnx",
+          "role": "model",
+          "bytes": 8976064,
+          "sha256": "669946d9ad4de93e8d1b13f7e72c59cc2cc2de91bb24e22aad7503a6cc5757ee"
+        },
+        {
+          "path": "languages/telugu/dict.txt",
+          "role": "dict",
+          "bytes": 429
+        }
+      ],
+      "languages": [
+        "te"
+      ],
+      "detector": "ocr/ppocrv3-det-mobile"
     },
     {
       "id": "translate/m2m100-418m",
@@ -314,6 +656,64 @@
           "role": "model",
           "bytes": 31682817,
           "sha256": "a3b1cbf9ca5216c39cd53cb63af8fbe91414e74d0f0adb1a6f1ba38f56979ae6"
+        }
+      ]
+    },
+    {
+      "id": "orientation/doc-ori",
+      "title": "PP-LCNet — ориентация листа",
+      "note": "Определяет, на сколько градусов повёрнут лист: 0, 90, 180 или 270. Различает перевёрнутый вверх ногами лист — то, чего профиль строк не умеет.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "page-orientation",
+        "height": 224,
+        "width": 224,
+        "fit": "crop",
+        "shortSide": 256,
+        "angles": [
+          0,
+          90,
+          180,
+          270
+        ]
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "orientation/doc-ori",
+      "files": [
+        {
+          "path": "preprocessing/doc-orientation/PP-LCNet_x1_0_doc_ori.onnx",
+          "role": "model",
+          "bytes": 6784410,
+          "sha256": "f5516822af9262711e197ff224a8a9d884f8046a6321b762e34f8cbf082c45ef"
+        }
+      ],
+      "recommended": true
+    },
+    {
+      "id": "orientation/textline-ori",
+      "title": "PP-LCNet — ориентация строки",
+      "note": "Определяет, перевёрнута ли строка текста. Выручает на страницах, где часть строк вверх ногами: такие строки иначе читаются мусором.",
+      "license": "Apache-2.0",
+      "contract": {
+        "profile": "textline-orientation",
+        "height": 80,
+        "width": 160,
+        "fit": "stretch",
+        "angles": [
+          0,
+          180
+        ]
+      },
+      "baseUrl": "https://huggingface.co",
+      "repo": "monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65",
+      "dir": "orientation/textline-ori",
+      "files": [
+        {
+          "path": "preprocessing/textline-orientation/PP-LCNet_x1_0_textline_ori.onnx",
+          "role": "model",
+          "bytes": 6774157,
+          "sha256": "34ec07c0bcd591da2ae6651924a1d8fb85f7ca60ac9a58ac417ecf12a5fc1e1a"
         }
       ]
     }

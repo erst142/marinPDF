@@ -2792,7 +2792,8 @@ export type AiCapability =
   | 'ocr'
   | 'page-detection'
   | 'layout'
-  | 'dewarp';
+  | 'dewarp'
+  | 'orientation';
 
 /** Чем модель исполняется. */
 export type AiRuntime = 'onnx' | 'windows-builtin' | 'open-ai-compatible' | 'cloud' | 'firefox';

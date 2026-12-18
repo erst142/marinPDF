@@ -1072,6 +1072,30 @@ fn page_pdf(sandbox: &Sandbox, content: &str) -> PathBuf {
     std::fs::write(&path, body).expect("записать PDF");
     path
 }
+/// Объединённая шапка — одна рамка, а слова соседних ячеек — разные рамки.
+///
+/// Шапка на всю ширину, под ней две ячейки: вертикаль между ними в шапку не
+/// доходит. И слова соседних ячеек стоят на одной базовой линии — без
+/// разрыва одна рамка накрыла бы оба столбца.
+#[test]
+fn a_merged_header_gives_one_cell_frame() {
+    let sandbox = Sandbox::new("merged-header");
+    let content = "60 620 0.5 80 re f 115 620 0.5 80 re f 78 620 0.5 40 re f 96 620 0.5 40 re f \
+60 700 55 0.5 re f 60 660 55 0.5 re f 60 620 55 0.5 re f \
+BT /F1 8 Tf 63 680 Td (Head) Tj ET \
+BT /F1 8 Tf 63 640 Td (One) Tj 1 0 0 1 82 640 Tm (Two) Tj 1 0 0 1 100 640 Tm (Six) Tj ET";
+    let path = page_pdf(&sandbox, content);
+    let frames = lines::list_frames(&source(&path), 1).expect("рамки");
+    let mut cells: Vec<String> = frames
+        .frames
+        .iter()
+        .filter(|frame| frame.kind == layout::FrameKind::TableCell)
+        .map(|frame| frame.text.clone())
+        .collect();
+    cells.sort();
+    assert_eq!(cells, ["Head", "One", "Six", "Two"], "рамки по ячейкам");
+}
+
 /// Таблица, нарисованная линиями: рамка идёт по ячейке.
 ///
 /// У таблицы Word заливок нет — границы нарисованы тонкими прямоугольниками.

@@ -33,6 +33,7 @@ use image::{DynamicImage, GrayImage};
 use serde::Serialize;
 
 use super::geometry::{self, downscale_gray, quick_binarize};
+use super::orient_ai;
 
 /// Сторона уменьшенной копии для оценки. Строки текста — структура крупная,
 /// и большего разрешения задача не требует.
@@ -73,7 +74,36 @@ pub fn detect_for_path(path: &std::path::Path) -> crate::error::AppResult<Orient
 }
 
 /// Определяет, на сколько четвертей оборота повернуть лист.
+///
+/// Сначала модель, потом геометрия. Обе ветви доступны и по отдельности —
+/// [`detect_by_model`] и [`detect_by_geometry`] — чтобы разницу между «с
+/// нейросетью» и «без неё» можно было измерить числами, а не пересказать.
 pub fn detect(image: &DynamicImage) -> Orientation {
+    if let Some(answer) = detect_by_model(image) {
+        return answer;
+    }
+    detect_by_geometry(image)
+}
+
+/// Ответ модели ориентации листа — без геометрии.
+///
+/// `None` — модели нет, нейросети выключены или она не уверена в ответе.
+pub fn detect_by_model(image: &DynamicImage) -> Option<Orientation> {
+    let quarters = orient_ai::detect(image)?;
+    Some(Orientation {
+        quarters,
+        confident: true,
+        note: None,
+    })
+}
+
+/// Определяет поворот без нейросети — только по геометрии страницы.
+///
+/// Это ровно то, что приложение делало до появления модели: профиль строк,
+/// а когда его не хватает — системное распознавание. Функция отдельная,
+/// чтобы «без ИИ» можно было позвать и измерить, не выключая нейросети в
+/// настройках и не портя этими настройками человека.
+pub fn detect_by_geometry(image: &DynamicImage) -> Orientation {
     let working = downscale_gray(&image.to_luma8(), WORKING_SIDE);
     let binary = quick_binarize(&working);
 

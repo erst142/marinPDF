@@ -69,28 +69,21 @@ fn regions_report() {
         for fill in &fills {
             let (w, h) = (fill.rect.width(), fill.rect.height());
             if h <= 2.5 && w >= 18.0 {
-                horizontals.push((fill.rect.y0 + fill.rect.y1) / 2.0);
+                horizontals.push(regions::GridLine {
+                    at: (fill.rect.y0 + fill.rect.y1) / 2.0,
+                    from: fill.rect.x0,
+                    to: fill.rect.x1,
+                });
             } else if w <= 2.5 && h >= 18.0 {
-                verticals.push((fill.rect.x0 + fill.rect.x1) / 2.0);
+                verticals.push(regions::GridLine {
+                    at: (fill.rect.x0 + fill.rect.x1) / 2.0,
+                    from: fill.rect.y0,
+                    to: fill.rect.y1,
+                });
             }
         }
-        let mut verticals_sorted = verticals.clone();
-        let mut horizontals_sorted = horizontals.clone();
-        verticals_sorted.sort_by(f32::total_cmp);
-        horizontals_sorted.sort_by(f32::total_cmp);
-        let cluster = |mut values: Vec<f32>| -> Vec<f32> {
-            values.sort_by(f32::total_cmp);
-            let mut out: Vec<f32> = Vec::new();
-            for value in values {
-                match out.last_mut() {
-                    Some(last) if (value - *last).abs() <= 3.0 => *last = (*last + value) / 2.0,
-                    _ => out.push(value),
-                }
-            }
-            out
-        };
-        let cv = cluster(verticals_sorted.clone());
-        let ch = cluster(horizontals_sorted.clone());
+        let cv = verticals.clone();
+        let ch = horizontals.clone();
         println!(
             "  линейки из заливок: вертикальных {} (кластеров {}), горизонтальных {} (кластеров {})",
             verticals.len(),

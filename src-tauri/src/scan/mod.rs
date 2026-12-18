@@ -40,6 +40,7 @@ pub mod enhance;
 pub mod geometry;
 pub mod neural;
 pub mod orient;
+pub mod orient_ai;
 pub mod session;
 #[cfg(windows)]
 pub mod twain;

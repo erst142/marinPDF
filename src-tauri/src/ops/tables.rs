@@ -34,6 +34,7 @@ use pdfium_render::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
+use crate::ops::regions;
 use crate::ops::{BoxRect, SourceRef, Timer};
 use crate::ops::info::TextLine;
 use crate::pdfdoc::Rect;
@@ -296,9 +297,13 @@ fn classify_column(values: &[String]) -> ColumnKind {
 /// Определяем её по габаритам, а не по содержимому пути: разделители в PDF
 /// рисуют и линией, и узким закрашенным прямоугольником, и краем таблицы с
 /// заливкой. Габариты одинаково хорошо ловят все три случая.
-pub fn find_rulings(page: &PdfPage, area: Rect) -> (Vec<f32>, Vec<f32>) {
-    let mut verticals: Vec<f32> = Vec::new();
-    let mut horizontals: Vec<f32> = Vec::new();
+///
+/// Здесь порог в пунктах — самый короткий штрих, который вообще похож на
+/// границу. Длина линейки сверяется с высотой строки страницы, но это делает
+/// вызывающий: см. [`regions::rule_length_of`].
+pub fn find_rulings(page: &PdfPage, area: Rect) -> (Vec<regions::GridLine>, Vec<regions::GridLine>) {
+    let mut verticals: Vec<regions::GridLine> = Vec::new();
+    let mut horizontals: Vec<regions::GridLine> = Vec::new();
 
     for object in page.objects().iter() {
         if object.as_path_object().is_none() {
@@ -314,27 +319,46 @@ pub fn find_rulings(page: &PdfPage, area: Rect) -> (Vec<f32>, Vec<f32>) {
         if rect.x1 < area.x0 || rect.x0 > area.x1 || rect.y1 < area.y0 || rect.y0 > area.y1 {
             continue;
         }
-
         let (w, h) = (rect.width(), rect.height());
-        if h <= 2.5 && w >= 18.0 {
-            horizontals.push((rect.y0 + rect.y1) / 2.0);
-        } else if w <= 2.5 && h >= 18.0 {
-            verticals.push((rect.x0 + rect.x1) / 2.0);
+        if h <= 2.5 && w >= RULE_MIN_LENGTH {
+            horizontals.push(regions::GridLine {
+                at: (rect.y0 + rect.y1) / 2.0,
+                from: rect.x0,
+                to: rect.x1,
+            });
+        } else if w <= 2.5 && h >= RULE_MIN_LENGTH {
+            verticals.push(regions::GridLine {
+                at: (rect.x0 + rect.x1) / 2.0,
+                from: rect.y0,
+                to: rect.y1,
+            });
         }
     }
-
-    (cluster_positions(verticals, 3.0), cluster_positions(horizontals, 3.0))
+    (merge_lines(verticals), merge_lines(horizontals))
 }
 
-/// Схлопывает близкие координаты в одну: двойные линии и обводки ячеек дают
-/// по две-три штуки на одну реальную границу.
-fn cluster_positions(mut values: Vec<f32>, tolerance: f32) -> Vec<f32> {
-    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let mut out: Vec<f32> = Vec::new();
-    for value in values {
+/// Минимальная длина линейки: короче — штрих, а не граница.
+const RULE_MIN_LENGTH: f32 = 6.0;
+
+/// Схлопывает отрезки одной линии: близкие по положению — одна граница.
+///
+/// Размах при этом не теряется: по нему видно, до какой строки линия
+/// доходит, а у таблиц Word границы строк разные.
+fn merge_lines(mut lines: Vec<regions::GridLine>) -> Vec<regions::GridLine> {
+    lines.sort_by(|a, b| a.at.total_cmp(&b.at));
+    let mut out: Vec<regions::GridLine> = Vec::new();
+    for line in lines {
         match out.last_mut() {
-            Some(last) if (value - *last).abs() <= tolerance => *last = (*last + value) / 2.0,
-            _ => out.push(value),
+            Some(last)
+                if (last.at - line.at).abs() <= 3.0
+                    && line.from <= last.to + 5.0
+                    && last.from <= line.to + 5.0 =>
+            {
+                last.at = (last.at + line.at) / 2.0;
+                last.from = last.from.min(line.from);
+                last.to = last.to.max(line.to);
+            }
+            _ => out.push(line),
         }
     }
     out
@@ -791,6 +815,25 @@ pub fn extract_page(
     // --- Каркасный метод ---
     if forced != Some("stream") {
         let (verticals, horizontals) = find_rulings(page, area);
+        // Длина границы — по высоте строки: у мелкого шрифта и границы короче,
+        // и порог в пунктах их отсекал. Без этого штрих у края ячейки
+        // становился линией сетки, а сетка — лишним столбцом в CSV.
+        let words: Vec<Rect> = inside
+            .iter()
+            .flat_map(|line| line.words.iter().map(|word| word.rect))
+            .collect();
+        let min_length = regions::rule_length_of(&words);
+        let verticals: Vec<regions::GridLine> = verticals
+            .into_iter()
+            .filter(|line| line.to - line.from >= min_length)
+            .collect();
+        let horizontals: Vec<regions::GridLine> = horizontals
+            .into_iter()
+            .filter(|line| line.to - line.from >= min_length)
+            .collect();
+        // Положения линий: сетке нужны границы, а не их размах.
+        let verticals: Vec<f32> = verticals.iter().map(|line| line.at).collect();
+        let horizontals: Vec<f32> = horizontals.iter().map(|line| line.at).collect();
         if let Some((grid, rect)) = extract_lattice(inside, &verticals, &horizontals) {
             // Нарисованная сетка — самая надёжная находка страницы: в
             // «Авто» она и задаёт минимум.

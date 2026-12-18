@@ -352,9 +352,12 @@ fn read_cid_widths(doc: &Document, array: &[Object], out: &mut HashMap<u32, f32>
         let Some(first) = number(doc, &array[i]) else { break };
         match array.get(i + 1).map(|o| resolve(doc, o)) {
             Some(Object::Array(widths)) => {
+                let start = first as u32;
                 for (offset, w) in widths.iter().enumerate() {
                     if let Some(w) = number(doc, w) {
-                        out.insert(first as u32 + offset as u32, w);
+                        // Код может быть любым числом: сложение без проверки
+                        // переполнялось на испорченном файле.
+                        out.insert(start.saturating_add(offset as u32), w);
                     }
                 }
                 i += 2;
@@ -367,7 +370,9 @@ fn read_cid_widths(doc: &Document, array: &[Object], out: &mut HashMap<u32, f32>
                     break;
                 };
                 // Диапазон шире полумиллиона кодов — испорченный файл.
-                for code in first as u32..=(last as u32).min(first as u32 + 65_535) {
+                let start = first as u32;
+                let end = (last as u32).min(start.saturating_add(65_535));
+                for code in start..=end {
                     out.insert(code, w);
                 }
                 i += 3;

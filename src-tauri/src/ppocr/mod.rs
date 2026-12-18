@@ -28,6 +28,7 @@
 
 pub mod ctc;
 pub mod det;
+pub mod line_ori;
 pub mod order;
 pub mod rec;
 
@@ -57,10 +58,26 @@ const DROP_SCORE: f32 = 0.5;
 /// накладные расходы на вызов.
 const BATCH: usize = 6;
 
+
 /// Готовые к работе модели: детектор и распознаватель.
 pub struct Models {
     pub detector: CatalogEntry,
     pub recognizer: CatalogEntry,
+}
+
+/// Что делать со строками, повёрнутыми вверх ногами.
+///
+/// Модель ориентации строки — дополнение, а не основа. `Off` — это путь
+/// «без ИИ»: строки читаются как пришли. Он же нужен замеру: сравнивать
+/// «с моделью» и «без модели» нужно на одном и том же движке и на одном и
+/// том же материале, а не на двух разных сборках.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineOrientation {
+    /// Спросить модель ориентации строки.
+    #[default]
+    Model,
+    /// Не спрашивать: строки читаются как пришли.
+    Off,
 }
 
 /// Язык, на котором распознаватель умеет работать, — двухбуквенный код.
@@ -75,17 +92,6 @@ fn normalized(language: Option<&str>) -> Option<String> {
 /// `None` или `auto` означает «русский, если он есть»: русскоязычные документы
 /// — основной сценарий приложения, и так же поступает системный движок.
 pub fn models_for(language: Option<&str>) -> AppResult<Models> {
-    let detector = catalog::installed(Capability::Ocr, |entry| matches!(entry.contract, Contract::PpocrDet(_)))
-        .into_iter()
-        .next()
-        .ok_or_else(|| {
-            AppError::ToolMissing(
-                "детектор строк PP-OCR. Загрузите его на экране «Модели и службы ИИ», \
-                 вкладка «Распознавание» — около 5 МБ."
-                    .into(),
-            )
-        })?;
-
     let recognizers = catalog::installed(Capability::Ocr, |entry| matches!(entry.contract, Contract::PpocrRec(_)));
     let wanted = normalized(language).unwrap_or_else(|| "ru".to_string());
     let recognizer = recognizers
@@ -102,7 +108,127 @@ pub fn models_for(language: Option<&str>) -> AppResult<Models> {
                  «Модели и службы ИИ», вкладка «Распознавание» — около 8 МБ."
             ))
         })?;
+
+    // Детектор подбирается под распознаватель: у линейки PP-OCRv3 свой
+    // детектор, и с чужим он работает заметно хуже. Своего нет — берём любой
+    // установленный, но предупреждаем: так человек узнает, что качество
+    // ниже, чем могло бы быть.
+    let detectors = catalog::installed(Capability::Ocr, |entry| matches!(entry.contract, Contract::PpocrDet(_)));
+    let paired = recognizer
+        .detector
+        .as_deref()
+        .and_then(|id| detectors.iter().find(|entry| entry.id == id));
+    if recognizer.detector.is_some() && paired.is_none() {
+        log::warn!(
+            "Для распознавателя «{}» нужен детектор «{}», а он не скачан — берём «{}»",
+            recognizer.title,
+            recognizer.detector.as_deref().unwrap_or_default(),
+            detectors.first().map(|entry| entry.title.as_str()).unwrap_or("—")
+        );
+    }
+    let detector = paired
+        .or_else(|| detectors.first())
+        .cloned()
+        .ok_or_else(|| {
+            AppError::ToolMissing(
+                "детектор строк PP-OCR. Загрузите его на экране «Модели и службы ИИ», \
+                 вкладка «Распознавание» — около 5 МБ."
+                    .into(),
+            )
+        })?;
     Ok(Models { detector, recognizer })
+}
+
+/// Готовая пара моделей по записям каталога.
+///
+/// Подбор по языку ([`models_for`]) берёт первый подходящий распознаватель, а
+/// замер качества требует конкретную пару: «тот же распознаватель, но другой
+/// детектор». Иначе сравниваются две разные системы, и разница в цифрах
+/// ничего не значит.
+pub fn models_from(detector_id: Option<&str>, recognizer_id: &str) -> AppResult<Models> {
+    let find = |id: &str| {
+        catalog::installed(Capability::Ocr, |entry| entry.id == id)
+            .into_iter()
+            .next()
+    };
+    let recognizer = find(recognizer_id).ok_or_else(|| {
+        AppError::ToolMissing(format!("распознаватель «{recognizer_id}» не скачан"))
+    })?;
+    let detector = match detector_id {
+        Some(id) => find(id)
+            .ok_or_else(|| AppError::ToolMissing(format!("детектор «{id}» не скачан")))?,
+        None => catalog::installed(Capability::Ocr, |entry| {
+            matches!(entry.contract, Contract::PpocrDet(_))
+        })
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            AppError::ToolMissing(
+                "детектор строк PP-OCR. Загрузите его на экране «Модели и службы ИИ», \
+                 вкладка «Распознавание» — около 5 МБ."
+                    .into(),
+            )
+        })?,
+    };
+    Ok(Models { detector, recognizer })
+}
+
+/// Распознаёт одну строку — готовый вырез, без поиска строк на странице.
+///
+/// Для замера качества: кроп строки из корпуса нельзя гонять через детектор —
+/// детектор ищет строки на странице, а здесь строка уже есть, и на кропе он
+/// может не найти ничего. Функция честно читает ровно то, что дали.
+///
+/// `orientation` — как поступать с перевёрнутой строкой: `Model` спросит
+/// модель ориентации, `Off` прочитает как пришла.
+pub fn recognize_line(
+    models: &Models,
+    image: &DynamicImage,
+    orientation: LineOrientation,
+) -> AppResult<String> {
+    let Contract::PpocrRec(rec_contract) = &models.recognizer.contract else {
+        unreachable!("распознаватель отобран по контракту");
+    };
+
+    let mut map = cache()
+        .lock()
+        .map_err(|_| AppError::msg("Движок PP-OCR занят другим потоком"))?;
+    if !map.contains_key(&models.recognizer.id) {
+        let loaded = load_recognizer(&models.recognizer, rec_contract)?;
+        map.insert(models.recognizer.id.clone(), loaded);
+    }
+    let recognizer = map
+        .get_mut(&models.recognizer.id)
+        .expect("распознаватель только что поднят");
+    let dict = recognizer.dict.clone().expect("у распознавателя словарь есть всегда");
+    let height = recognizer.height;
+
+    // Бокс на всю картинку: строка уже вырезана, и искать её больше не на чем.
+    let width = image.width() as f32;
+    let page_height = image.height() as f32;
+    let corners = [
+        (0.0, 0.0),
+        (width, 0.0),
+        (width, page_height),
+        (0.0, page_height),
+    ];
+    let boxes = [det::TextBox { corners, score: 1.0 }];
+
+    let words = read_lines(
+        &mut recognizer.session,
+        image,
+        &boxes,
+        &dict,
+        height,
+        rec_contract,
+        orientation,
+        &models.recognizer.title,
+    )?;
+    Ok(words
+        .into_iter()
+        .map(|word| word.text)
+        .collect::<Vec<_>>()
+        .join(" "))
 }
 
 /// Готов ли движок распознавать этот язык прямо сейчас.
@@ -238,6 +364,21 @@ pub fn recognize(image: &DynamicImage, language: Option<&str>) -> AppResult<Vec<
 /// подходящий распознаватель, и кириллический, читающий латиницу, заслоняет
 /// английский — без этой функции английский нельзя было бы прогнать вовсе.
 pub fn recognize_with(models: &Models, image: &DynamicImage) -> AppResult<Vec<Word>> {
+    recognize_with_options(models, image, LineOrientation::Model)
+}
+
+/// Распознаёт страницу заданной парой моделей и заданным отношением к
+/// перевёрнутым строкам.
+///
+/// `LineOrientation::Off` — путь «без ИИ»: модель ориентации строки не
+/// спрашивается, строки читаются как пришли. Нужен для замера: разница между
+/// двумя путями видна на одной и той же странице — иначе сравниваются разные
+/// системы.
+pub fn recognize_with_options(
+    models: &Models,
+    image: &DynamicImage,
+    orientation: LineOrientation,
+) -> AppResult<Vec<Word>> {
     let Contract::PpocrDet(det_contract) = &models.detector.contract else {
         unreachable!("детектор отобран по контракту");
     };
@@ -275,8 +416,45 @@ pub fn recognize_with(models: &Models, image: &DynamicImage) -> AppResult<Vec<Wo
         &dict,
         height,
         rec_contract,
+        orientation,
         &models.recognizer.title,
     )
+}
+
+/// Средняя уверенность распознавателя на одной строке.
+///
+/// Для перепроверки переворота: строка читается прямо и перевёрнутой, и
+/// сравниваются уверенности. Больше — значит, так строка и есть.
+fn line_confidence(
+    session: &mut Session,
+    line: &rec::Line,
+    height: u32,
+    dict: &ctc::Dict,
+    model: &str,
+) -> AppResult<f32> {
+    let input = crate::ai::onnx::single_input(session, model)?.name;
+    let output = crate::ai::onnx::outputs(session)
+        .first()
+        .map(|port| port.name.clone())
+        .expect("выходы проверены при подъёме");
+
+    let (shape, data, _) = rec::batch(&[line], height);
+    let tensor = Tensor::from_array((shape, data)).map_err(runtime(model))?;
+    let outputs = session
+        .run(ort::inputs![input.as_str() => tensor])
+        .map_err(runtime(model))?;
+    let (shape, values) = outputs[output.as_str()]
+        .try_extract_tensor::<f32>()
+        .map_err(runtime(model))?;
+    let dims: Vec<i64> = shape.iter().copied().collect();
+    let [_, frames, classes] = dims.as_slice() else {
+        return Err(AppError::msg(format!("{model}: выход имеет форму {dims:?}")));
+    };
+    let (frames, classes) = (*frames as usize, *classes as usize);
+    let mut values = values.to_vec();
+    ctc::softmax_if_needed(&mut values, classes);
+    let reading = ctc::greedy(&values[..frames * classes], frames, classes, dict);
+    Ok(reading.confidence)
 }
 
 /// Боксы строк страницы.
@@ -336,6 +514,7 @@ fn read_lines(
     dict: &ctc::Dict,
     height: u32,
     contract: &RecContract,
+    orientation: LineOrientation,
     model: &str,
 ) -> AppResult<Vec<Word>> {
     // Порядок чтения — до распознавания: номер строки нужен словам, а
@@ -363,6 +542,44 @@ fn read_lines(
         })
         .collect();
     drop(page);
+
+    // Строка, повёрнутая вверх ногами, читалась бы мусором: буквы идут
+    // справа налево. Модель ориентации строки говорит, какие именно строки
+    // перевёрнуты; их разворачиваем до распознавания, а слова потом кладём на
+    // страницу зеркально. Модели нет — всё как было.
+    let cut_images: Vec<&image::RgbImage> = lines.iter().map(|(_, cut)| &cut.image).collect();
+    let verdicts = match orientation {
+        LineOrientation::Model => line_ori::flipped(&cut_images),
+        // Путь «без ИИ»: строки читаются как пришли.
+        LineOrientation::Off => vec![line_ori::Verdict::straight(); cut_images.len()],
+    };
+    // Переворот проверяет распознаватель, а не уверенность классификатора.
+    // Классификатор ошибается на коротких строках, а ошибка стоит целой
+    // строки текста: на наборе форм из 400 прямых строк он предложил 13
+    // переворотов, и все 13 были ложными — четыре из них с уверенностью выше
+    // 0,9, то есть «настолько уверен, что проверить жалко». Проверяем поэтому
+    // каждый предложенный переворот: читаем строку прямо и перевёрнутой и
+    // оставляем переворот только там, где распознаватель увереннее.
+    let mut flipped = vec![false; lines.len()];
+    for (index, verdict) in verdicts.iter().enumerate() {
+        if !verdict.flipped {
+            continue;
+        }
+        let straight = line_confidence(session, &lines[index].1, height, dict, model)?;
+        let turned = rec::Line {
+            image: image::imageops::rotate180(&lines[index].1.image),
+            corners: lines[index].1.corners,
+        };
+        let turned_confidence = line_confidence(session, &turned, height, dict, model)?;
+        if turned_confidence > straight {
+            flipped[index] = true;
+        }
+    }
+    for (index, (_, cut)) in lines.iter_mut().enumerate() {
+        if flipped.get(index).copied().unwrap_or(false) {
+            cut.image = image::imageops::rotate180(&cut.image);
+        }
+    }
 
     // Пачки собираются по ширине: соседи в пачке почти одной длины, и
     // добивать почти нечего. Место в чтении сохраняем отдельно.
@@ -414,12 +631,21 @@ fn read_lines(
             continue;
         }
         let content = cut.image.width() as f32;
+        // Перевёрнутая строка читается справа налево, поэтому её слова на
+        // странице лежат зеркально относительно выреза: концы места меняются
+        // местами, а порядок строк на странице остаётся прежним.
+        let mirrored = flipped.get(i).copied().unwrap_or(false);
         for span in ctc::words(&reading, content, padded_widths[i] as f32, dict.has_space()) {
+            let (start, end) = if mirrored {
+                (1.0 - span.end, 1.0 - span.start)
+            } else {
+                (span.start, span.end)
+            };
             let corners = [
-                rec::point_on(&cut.corners, span.start, 0.0),
-                rec::point_on(&cut.corners, span.end, 0.0),
-                rec::point_on(&cut.corners, span.end, 1.0),
-                rec::point_on(&cut.corners, span.start, 1.0),
+                rec::point_on(&cut.corners, start, 0.0),
+                rec::point_on(&cut.corners, end, 0.0),
+                rec::point_on(&cut.corners, end, 1.0),
+                rec::point_on(&cut.corners, start, 1.0),
             ];
             let left = corners.iter().map(|c| c.0).fold(f32::MAX, f32::min);
             let right = corners.iter().map(|c| c.0).fold(f32::MIN, f32::max);
@@ -437,13 +663,14 @@ fn read_lines(
         }
     }
     // Слова идут в порядке чтения: строки по номеру, внутри строки — как
-    // вырезаны. Пачки перемешали их по ширине, и порядок восстанавливается
+    // вырезаны. Пачки перемешали строки по ширине, и порядок восстанавливается
     // здесь, а не надеждой на устойчивость сортировки выше.
-    words.sort_by(|a, b| {
-        a.line
-            .cmp(&b.line)
-            .then(a.left.partial_cmp(&b.left).unwrap_or(std::cmp::Ordering::Equal))
-    });
+    //
+    // Внутри строки порядок не трогаем: он и есть порядок чтения, а для
+    // перевёрнутой строки он обратный — так и должно быть, её слова лежат
+    // на странице справа налево. Сортировка по левому краю развернула бы их
+    // обратно, и копирование дало бы перевёрнутый текст.
+    words.sort_by(|a, b| a.line.cmp(&b.line));
     Ok(words)
 }
 
@@ -494,5 +721,44 @@ mod tests {
         assert_eq!(normalized(Some("auto")), None);
         assert_eq!(normalized(Some("ru-RU")).as_deref(), Some("ru"));
         assert_eq!(normalized(None), None);
+    }
+
+    /// Живая проверка: каждый скачанный распознаватель поднимается, а словарь
+    /// совпадает с моделью.
+    ///
+    /// Именно здесь ловятся новые языки: словарь от соседней модели даёт не
+    /// отказ, а правдоподобную кашу из чужих букв — и человек узнаёт об этом
+    /// только по испорченному тексту.
+    ///
+    /// \`#[ignore]\`: нужны скачанные модели.
+    /// Запуск: \`cargo test --lib -- --ignored ppocr\`.
+    #[test]
+    #[ignore]
+    fn live_every_installed_recogniser_matches_its_dictionary() {
+        let entries = catalog::installed(Capability::Ocr, |entry| {
+            matches!(entry.contract, Contract::PpocrRec(_))
+        });
+        assert!(!entries.is_empty(), "распознаватели не скачаны");
+        for entry in entries {
+            let Contract::PpocrRec(contract) = &entry.contract else {
+                continue;
+            };
+            load_recognizer(&entry, contract)
+                .unwrap_or_else(|error| panic!("{}: {error}", entry.title));
+        }
+    }
+
+    /// Живая проверка: язык выбирает свой распознаватель и свою пару детекторов.
+    #[test]
+    #[ignore]
+    fn live_the_language_picks_the_recogniser_and_its_own_detector() {
+        let arabic = models_for(Some("ar")).expect("арабский распознаватель");
+        assert_eq!(arabic.recognizer.id, "ocr/ppocrv3-rec-arabic");
+        assert_eq!(arabic.detector.id, "ocr/ppocrv3-det-mobile");
+
+        let greek = models_for(Some("el")).expect("греческий распознаватель");
+        assert_eq!(greek.recognizer.id, "ocr/ppocrv5-rec-greek");
+        // У линейки v5 своего детектора нет — берётся любой установленный.
+        assert!(matches!(greek.detector.contract, Contract::PpocrDet(_)));
     }
 }

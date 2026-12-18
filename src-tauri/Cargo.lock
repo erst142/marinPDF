@@ -3593,7 +3593,7 @@ dependencies = [
 
 [[package]]
 name = "marinpdf"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",

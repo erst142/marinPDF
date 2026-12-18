@@ -129,6 +129,73 @@ function cellBounds(cell: HTMLElement, spans: HTMLElement[]): { from: number; to
 }
 
 /**
+ * Ключ ячейки слова: таблица, ряд и столбец.
+ *
+ * Пустая строка — слово вне таблицы.
+ */
+function cellOf(layer: PageTextLayer, line: number, word: number): string {
+  const cell = layer.lines[line]?.words[word]?.tableCell;
+  return cell ? `${cell.tableId}:${cell.row}:${cell.col}` : '';
+}
+
+/**
+ * Ключ ячейки слова по его месту в слое.
+ */
+function cellOfSpan(spans: HTMLElement[], index: number, layer: PageTextLayer): string {
+  const span = spans[index];
+  if (!span) return '';
+  return cellOf(layer, Number(span.dataset.line), Number(span.dataset.word));
+}
+
+/**
+ * Граница выделения: узел и смещение в нём.
+ */
+interface Boundary {
+  node: Node;
+  offset: number;
+}
+
+/**
+ * Слово рядом с границей выделения — до неё или после.
+ *
+ * Граница выделения не обязана стоять в букве: человек может начать тянуть
+ * в пустом поле ячейки, и тогда узел границы — контейнер ячейки, а не слово.
+ * Раньше такое выделение разворачивалось до первого и последнего слова ячейки
+ * — и подсветка накрывала ячейку целиком, хотя человек тянул по двум словам.
+ * Теперь граница стоит у ближайшего слова.
+ */
+function neighbourWord(
+  boundary: Boundary,
+  spans: HTMLElement[],
+  before: boolean,
+): HTMLElement | null {
+  const node = boundary.node;
+  const element = node instanceof Element ? node : node.parentElement;
+  if (!element) return null;
+  // Граница в элементе: позиция — между его детьми.
+  if (node instanceof Element) {
+    const children = Array.from(element.childNodes);
+    const child = children[before ? boundary.offset - 1 : boundary.offset];
+    if (child instanceof Element) {
+      const own = child.closest<HTMLElement>('span[data-word]');
+      if (own) return own;
+      // Контейнер ячейки: берём первое или последнее слово внутри него.
+      const inner = Array.from(child.querySelectorAll<HTMLElement>('span[data-word]'));
+      if (inner.length > 0) return before ? inner[inner.length - 1] : inner[0];
+    }
+  }
+  // По порядку в документе: ближайшее слово с нужной стороны.
+  const ordered = before ? [...spans].reverse() : spans;
+  for (const span of ordered) {
+    if (node.contains(span)) continue;
+    const relation = node.compareDocumentPosition(span);
+    const flag = before ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+    if (relation & flag) return span;
+  }
+  return null;
+}
+
+/**
  * Границы выделения внутри страницы: с какого слова по какое.
  *
  * Границы выделения не обязаны попадать в слово: начало может стоять в пустоте
@@ -157,12 +224,21 @@ function rangeBounds(
     // Начало между словами — слой целиком: берём с первого слова.
     if (index >= 0) from = index;
     else {
-      // Курсор в пустом поле ячейки таблицы: выделение начинается с первого
-      // слова ячейки, а не с начала страницы — иначе оно захватило бы
-      // половину документа.
-      const cell = cellElement(range.startContainer);
-      const bounds = cell ? cellBounds(cell, spans) : null;
-      if (bounds) from = bounds.from;
+      // Граница в пустом поле: берём слово рядом с ней, а не всю ячейку.
+      const span = neighbourWord(
+        { node: range.startContainer, offset: range.startOffset },
+        spans,
+        false,
+      );
+      const near = span ? spans.indexOf(span) : -1;
+      if (near >= 0) from = near;
+      else {
+        // Слой целиком: выделение начинается с первого слова страницы, а не
+        // с начала ячейки — иначе оно захватило бы половину документа.
+        const cell = cellElement(range.startContainer);
+        const bounds = cell ? cellBounds(cell, spans) : null;
+        if (bounds) from = bounds.from;
+      }
     }
   }
   if (endInside) {
@@ -170,11 +246,20 @@ function rangeBounds(
     // Конец между словами — слой целиком: берём до последнего слова.
     if (index >= 0) to = index;
     else {
-      // Конец в пустом поле ячейки — последнее слово ячейки: выделение не
-      // должно проваливаться в строку таблицы под ней.
-      const cell = cellElement(range.endContainer);
-      const bounds = cell ? cellBounds(cell, spans) : null;
-      if (bounds) to = bounds.to;
+      // Конец в пустом поле — слово рядом с ним: выделение не должно
+      // проваливаться в строку таблицы под ячейкой.
+      const span = neighbourWord(
+        { node: range.endContainer, offset: range.endOffset },
+        spans,
+        true,
+      );
+      const near = span ? spans.indexOf(span) : -1;
+      if (near >= 0) to = near;
+      else {
+        const cell = cellElement(range.endContainer);
+        const bounds = cell ? cellBounds(cell, spans) : null;
+        if (bounds) to = bounds.to;
+      }
     }
   }
   // Выделение, сделанное справа налево: начало позже конца.
@@ -213,6 +298,16 @@ function selectedWords(
       const bounds = rangeBounds(range, element, spans);
       if (!bounds) continue;
 
+      // Выделение внутри одной ячейки не выходит за её пределы.
+      //
+      // Слова ячейки стоят в слое рядом со словами соседних, и отрезок
+      // индексов между началом и концом прошёл бы по ним: в таблице с
+      // объединёнными рядами это и выглядит как «выделилась половина
+      // ячейки». Внутри ячейки берём только её слова.
+      const firstCell = cellOfSpan(spans, bounds.from, layer);
+      const lastCell = cellOfSpan(spans, bounds.to, layer);
+      const insideCell = firstCell !== '' && firstCell === lastCell ? firstCell : '';
+
       for (let i = bounds.from; i <= bounds.to; i += 1) {
         const span = spans[i];
         const node = span.firstChild;
@@ -224,6 +319,7 @@ function selectedWords(
         const word = Number(span.dataset.word);
         const source = layer.lines[line]?.words[word];
         if (!source) continue;
+        if (insideCell !== '' && cellOf(layer, line, word) !== insideCell) continue;
 
         // Выбранная часть слова: края выделения могут резать слово пополам.
         let start = 0;
