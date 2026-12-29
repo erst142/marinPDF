@@ -1116,6 +1116,12 @@ const LinkLayer = memo(function LinkLayer({
               top: `${(link.top / Math.max(layer.heightPt, 1)) * 100}%`,
               width: `${(link.width / Math.max(layer.widthPt, 1)) * 100}%`,
               height: `${(link.height / Math.max(layer.heightPt, 1)) * 100}%`,
+              // Ссылка видна: без подчёркивания адрес в тексте ничем не
+              // отличается от обычных слов, и человек решает, что ссылка не
+              // определена. Это и записанная в файл ссылка: документ рисует
+              // её обычным чёрным текстом, а не синим с подчёркиванием.
+              borderBottom:
+                '1px solid color-mix(in oklab, var(--accent) 55%, transparent)',
             }}
           />
         );

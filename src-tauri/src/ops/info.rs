@@ -1868,16 +1868,26 @@ fn line_of(words: &[Word]) -> TextLine {
 ///
 /// Таблица на всю ширину (заголовок, широкая врезка) — перед колонками или
 /// после них, по вертикали. Таблица в колонке — в своей.
-fn column_for_table(split: &columns::Split, band: usize, index: usize, rect: Rect) -> usize {
+fn column_for_table(
+    split: &columns::Split,
+    band: usize,
+    index: usize,
+    rect: Rect,
+    rows: &[usize],
+) -> usize {
     let spans = split.gutters_of(band).iter().any(|gutter| {
         rect.x0 < gutter.x0 - 0.5 && rect.x1 > gutter.x1 + 0.5
     });
     if !spans {
         return split.column_at(band, rect.x0);
     }
+    // Последняя строка колонок полосы — строка, разорванная межколонником.
+    // Строки самой таблицы не в счёт: первая строка таблицы может разорваться
+    // межколонником, и тогда таблица встала бы перед колонками — между
+    // левой и правой, и выделение через колонки цепляло бы её.
     let mut last_split = None;
     for row in 0..split.breaks.len() {
-        if split.band_of(row) == band && !split.breaks[row].is_empty() {
+        if split.band_of(row) == band && !split.breaks[row].is_empty() && !rows.contains(&row) {
             last_split = Some(row);
         }
     }
@@ -2040,13 +2050,15 @@ fn split_columns(lines: &mut Vec<TextLine>, tables: &[TableGrid]) -> Vec<Rect> {
     for table in tables {
         let mut cells: Vec<&TableCell> = table.cells.iter().collect();
         cells.sort_by(|a, b| a.row.cmp(&b.row).then(a.col.cmp(&b.col)));
-        let first_line = cells
+        let mut rows_of_table: Vec<usize> = cells
             .iter()
-            .filter_map(|cell| cell.refs.iter().map(|(line, _)| *line).min())
-            .min()
-            .unwrap_or(0);
+            .flat_map(|cell| cell.refs.iter().map(|(line, _)| *line))
+            .collect();
+        rows_of_table.sort_unstable();
+        rows_of_table.dedup();
+        let first_line = rows_of_table.first().copied().unwrap_or(0);
         let band = split.band_of(first_line);
-        let column = column_for_table(&split, band, first_line, table.rect);
+        let column = column_for_table(&split, band, first_line, table.rect, &rows_of_table);
         for (sub, cell) in cells.into_iter().enumerate() {
             let words: Vec<Word> = cell
                 .refs
@@ -2889,6 +2901,51 @@ mod tests {
         ];
         let lines = group_lines(words);
         assert_eq!(lines.len(), 1, "слова одной базовой линии — одна строка");
+    }
+
+    /// Строка из слов с готовыми X: слова одной базовой линии.
+    fn line_at(y: f32, words: &[(&str, f32, f32)]) -> TextLine {
+        let words: Vec<Word> = words
+            .iter()
+            .map(|(text, x0, x1)| word_at(text, Rect::new(*x0, y, *x1, y + 12.0)))
+            .collect();
+        let rect = rect_of(&words);
+        TextLine { words, rect }
+    }
+
+    /// Две колонки читаются по колонкам, а не по строкам.
+    ///
+    /// Слова обеих колонок стоят на одной базовой линии и склеиваются в одну
+    /// строку. Разрыв по межколоннику возвращает слова в свои колонки, а
+    /// перестановка — порядок чтения: сначала левая колонка, потом правая.
+    /// Иначе выделение через колонки цепляло бы чужой текст.
+    #[test]
+    fn two_columns_are_read_column_by_column() {
+        let mut lines = Vec::new();
+        for index in 0..4 {
+            let y = 700.0 - index as f32 * 14.0;
+            lines.push(line_at(
+                y,
+                &[("левая", 50.0, 250.0), ("правая", 300.0, 500.0)],
+            ));
+        }
+        let columns = split_columns(&mut lines, &[]);
+        assert_eq!(columns.len(), 2, "две колонки: {columns:?}");
+        let texts: Vec<String> = lines.iter().map(|line| line.text()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "левая",
+                "левая",
+                "левая",
+                "левая",
+                "правая",
+                "правая",
+                "правая",
+                "правая",
+            ],
+            "порядок чтения — по колонкам"
+        );
     }
 
     #[test]

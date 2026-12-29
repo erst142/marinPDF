@@ -374,6 +374,9 @@ fn feed(page: &PageText, kinds: &[Kind], chain: &[usize]) -> (Vec<Glyph>, Vec<(u
     let shows = &page.scanner.shows;
     let mut glyphs = Vec::new();
     let mut sources = Vec::new();
+    // Конец последнего знака, его базовая линия и половина пробела его
+    // шрифта: по ним судят, разделён ли следующий показ с предыдущим словом.
+    let mut previous: Option<(usize, f32, f32, f32)> = None;
     let mut start = 0;
     while start < shows.len() {
         let mut end = start + 1;
@@ -406,6 +409,56 @@ fn feed(page: &PageText, kinds: &[Kind], chain: &[usize]) -> (Vec<Glyph>, Vec<(u
             let chars: Vec<char> = texts[at].chars().collect();
             let backwards = chars.iter().any(|&ch| info::is_rtl_letter(ch)) && !chars.iter().any(|ch| ch.is_alphabetic() && !info::is_rtl_letter(*ch));
             let n = chars.len().max(1) as f32;
+            // Ширина в пунктах страницы: кегль, сжатие `Tz` и масштаб
+            // матрицы показа.
+            let scale = show.horizontal * m[0].abs().max(1e-6);
+            let half = half_space(font, show.size, scale);
+            // Пробел перед показом, поставленным отдельно: формула в строке,
+            // слово другим шрифтом. Разрыв тут равен пробелу шрифта, и по
+            // величине он с кернингом не отличим — меряем от половины пробеля.
+            if direction == Direction::Right {
+                if let Some((previous_show, end, baseline, previous_half)) = previous {
+                    if previous_show != s {
+                        let first = transform_rect(m, Rect::new(code.pen, y0, code.pen, y1));
+                        let gap = first.x0 - end;
+                        let same_line = (first.y0 - baseline).abs() <= show.size * 0.5;
+                        // Порог — половина пробела. У двух шрифтов она разная:
+                        // у математического пробел широкий, а разрыв между
+                        // словами может быть сжат (строка вписывается по
+                        // ширине), — поэтому берём меньшую из двух.
+                        if gap >= previous_half.min(half) && gap <= show.size * 2.0 && same_line {
+                            glyphs.push(Glyph {
+                                ch: ' ',
+                                rect: first,
+                                ink_rect: None,
+                                font_size,
+                                style: 0,
+                                index: glyphs.len(),
+                                direction,
+                                generated: false,
+                            });
+                            sources.push((s, c));
+                        }
+                    }
+                }
+            }
+            // Пробел между словами: в файле его нет — он приходит разрывом
+            // `TJ`, — и без него слово не оторвать от следующего: разрыв
+            // такой же, как у букв внутри слова, и порог по геометрии его не
+            // берёт. Знак без глифа, но с положением: по нему слово рвётся.
+            if code.space_before {
+                glyphs.push(Glyph {
+                    ch: ' ',
+                    rect: transform_rect(m, Rect::new(code.pen, y0, code.pen, y1)),
+                    ink_rect: None,
+                    font_size,
+                    style: 0,
+                    index: glyphs.len(),
+                    direction,
+                    generated: false,
+                });
+                sources.push((s, c));
+            }
             for (k, ch) in chars.iter().enumerate() {
                 let part = if backwards { chars.len() - 1 - k } else { k } as f32;
                 let x0 = code.pen + code.advance * part / n;
@@ -426,9 +479,36 @@ fn feed(page: &PageText, kinds: &[Kind], chain: &[usize]) -> (Vec<Glyph>, Vec<(u
                 });
                 sources.push((s, c));
             }
+            // Конец показа: по нему следующий показ поймёт, отделён ли он
+            // от предыдущего слова. Показы внутри одной цепочки разрывов не
+            // имеют — там пробел приходит разрывом `TJ`.
+            if direction == Direction::Right {
+                let end = transform_rect(
+                    m,
+                    Rect::new(code.pen + code.advance, y0, code.pen + code.advance, y1),
+                );
+                previous = Some((s, end.x1, end.y0, half));
+            }
         }
     }
     (glyphs, sources)
+}
+
+/// Половина пробела шрифта в пунктах страницы.
+///
+/// Ширину пробела берём из метрики шрифта: у подмножества, где знака пробела
+/// нет, в метрике сидит ноль — там берём четверть кегля. Пробел в файле
+/// сжат (строка вписывается по ширине), поэтому половины пробела как
+/// порога хватает: настоящий пробел больше половины, а кернинг внутри
+/// слова — меньше.
+///
+/// `scale` — сжатие `Tz` вместе с масштабом матрицы показа.
+fn half_space(font: Option<&FontInfo>, size: f32, scale: f32) -> f32 {
+    let width = font
+        .map(|font| font.width(32))
+        .filter(|width| *width > 0.0 && *width < 1000.0)
+        .unwrap_or(250.0);
+    width / 1000.0 * size * scale / 2.0
 }
 
 /// Текст кода; нечитаемый — знак замены: строка с ним видна, но не правится.
@@ -1784,6 +1864,7 @@ pub(crate) fn frame_page_with(
                     right: (a.left + a.width).max(b.left + b.width),
                 },
                 alignment: draft.alignment,
+                indent: draft.indent,
                 line_height: draft.line_height,
                 spans: draft.spans.clone(),
                 next_blocks_in_column: next.iter().map(|&other| ids[other].clone()).collect(),
@@ -1796,6 +1877,11 @@ pub(crate) fn frame_page_with(
                 angle: (degrees(direction) - analysis.rotation).rem_euclid(360) as i32,
                 rtl: draft.rtl,
                 lines: draft.lines.len() as u32,
+                line_widths: draft
+                    .lines
+                    .iter()
+                    .map(|&index| straight[index].rect.width())
+                    .collect(),
                 shows: draft.shows.iter().map(|&show| show as u32).collect(),
                 editable: draft.editable,
                 clip: clip.map(|r| space.view_of_pdf(r)),

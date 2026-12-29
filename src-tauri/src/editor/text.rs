@@ -437,6 +437,16 @@ pub(crate) struct Code {
     pub(crate) advance: f32,
     /// Текст кода; `None` — шрифт не прочесть.
     pub(crate) text: Option<String>,
+    /// Перед кодом стоит пробел: в файле его нет, он приходит разрывом `TJ`.
+    ///
+    /// Пробела в файле нет у слов, написанных набором без пробельного знака:
+    /// LaTeX и многие драйверы печати ставят слова промежутками `TJ`. Разрыв
+    /// такой — и пробел, и кернинг, — и по величине он не отличается от
+    /// соседнего: в выключенной по ширине строке TeX сжимает пробелы до 0,22
+    /// кегля, а кегль шрифта — это и есть мера пробела. Поэтому пробелом
+    /// считается *отрицательный* сдвиг `TJ` — тот, что раздвигает знаки, а не
+    /// сдвигает их друг к другу.
+    pub(crate) space_before: bool,
 }
 
 /// Один показ текста на странице.
@@ -668,6 +678,9 @@ impl<'a> Scanner<'a> {
         let mut bytes = Vec::new();
         let mut bbox: Option<Rect> = None;
         let mut codes = Vec::new();
+        // Пробел, поставленный перед следующей строкой показа: в файле его
+        // нет, в тексте показа он есть — и знать это надо каждому коду.
+        let mut pending_space = false;
         for part in parts {
             match part {
                 Operand::Number(adjust) => {
@@ -675,6 +688,7 @@ impl<'a> Scanner<'a> {
                     if *adjust < -WORD_GAP {
                         if let Some(text) = text.as_mut().filter(|t| !t.ends_with(' ') && !t.is_empty()) {
                             text.push(' ');
+                            pending_space = true;
                         }
                     }
                 }
@@ -688,6 +702,7 @@ impl<'a> Scanner<'a> {
                         }
                         _ => None,
                     };
+                    let mut first = true;
                     for (code, raw) in font.codes(chunk).into_iter().zip(chunk.chunks(font.code_len)) {
                         let w0 = font.width(code) / 1000.0;
                         let advance = w0 * state.size * state.horizontal;
@@ -709,9 +724,12 @@ impl<'a> Scanner<'a> {
                             pen,
                             advance: step,
                             text: font.decode(raw),
+                            space_before: first && pending_space,
                         });
+                        first = false;
                         pen += step;
                     }
+                    pending_space = false;
                 }
                 _ => {}
             }
@@ -1206,6 +1224,27 @@ mod tests {
 
     fn page_bytes(doc: &Document, page: ObjectId) -> Vec<u8> {
         content::read_raw(doc, page).unwrap().bytes
+    }
+
+    /// Пробел между словами приходит разрывом `TJ`: знака пробела в файле
+    /// нет, и код после разрыва должен знать, что перед ним слово начинается.
+    ///
+    /// Разрыв в 30 тысячных — кернинг, в 250 — пробел: величина у них
+    /// общая, и отличает их только знак: отрицательный сдвиг раздвигает
+    /// знаки, положительный сдвигает их друг к другу.
+    #[test]
+    fn a_word_gap_marks_the_code_that_follows_it() {
+        let (doc, page_id) = document(helvetica(), b"BT /F1 10 Tf [(He) -30 (llo) -250 (World)] TJ ET");
+        let resources = pdfdoc::effective_resources(&doc, page_id);
+        let page = page_text(&doc, page_id, &resources).unwrap();
+        let show = &page.scanner.shows[0];
+        assert_eq!(show.text.as_deref(), Some("Hello World"));
+        let spaces: Vec<bool> = show.codes.iter().map(|code| code.space_before).collect();
+        // Десять кодов: «He», «llo», «World». Пробел — только перед «W».
+        assert_eq!(
+            spaces,
+            vec![false, false, false, false, false, true, false, false, false, false],
+        );
     }
 
     /// Стек графического состояния не должен расти без предела: файл с

@@ -1072,6 +1072,98 @@ fn page_pdf(sandbox: &Sandbox, content: &str) -> PathBuf {
     std::fs::write(&path, body).expect("записать PDF");
     path
 }
+
+/// Слова, разделённые тесным разрывом `TJ`, не теряют пробел.
+///
+/// LaTeX пишет слова промежутками `TJ`, и в выключенной по ширине строке
+/// промежуток сжимается — до 0,22 кегля, а это меньше четверти кегля, по
+/// которому слово отличают от следующего. Раньше такой пробел пропадал:
+/// слова слипались, и правка текста ломала строку.
+#[test]
+fn words_split_by_a_tight_gap_keep_their_space() {
+    let sandbox = Sandbox::new("tight-gap");
+    // Промежуток 220 тысячных кегля: меньше четверти кегля, но больше
+    // порога пробела (200).
+    let content = "BT /F1 10 Tf 1 0 0 1 72 700 Tm [(The)-220(dominant)-220(sequence)] TJ ET";
+    let path = page_pdf(&sandbox, content);
+    let page = lines::list(&source(&path), 1).expect("строки");
+    assert_eq!(page.lines.len(), 1);
+    assert_eq!(page.lines[0].text, "The dominant sequence");
+}
+
+/// Слова, поставленные отдельными показами, не слипаются.
+///
+/// Формула в строке или слово другим шрифтом — это отдельный показ потока.
+/// Между ними нет разрыва `TJ`, и пробел виден только по геометрии: он
+/// равен пробелу шрифта. Раньше такой пробел пропадал, и слова слипались.
+#[test]
+fn words_set_apart_keep_their_space() {
+    let sandbox = Sandbox::new("separate-shows");
+    // Helvetica: «stack of» — 34,18 пт от 72, дальше пробел в 2,78 пт.
+    let content = concat!(
+        "BT /F1 10 Tf 1 0 0 1 72 700 Tm [(stack)-250(of)] TJ ",
+        "1 0 0 1 108.96 700 Tm [(N)] TJ ",
+        "1 0 0 1 118.96 700 Tm [(identical)-250(layers)] TJ ET"
+    );
+    let path = page_pdf(&sandbox, content);
+    let page = lines::list(&source(&path), 1).expect("строки");
+    assert_eq!(page.lines.len(), 1);
+    assert_eq!(page.lines[0].text, "stack of N identical layers");
+}
+
+/// Два показа одного слова пробелом не разделяются.
+///
+/// Показы одного слова стоят рядом: расстояние между ними — кернинг, а не
+/// пробел.
+#[test]
+fn two_shows_of_one_word_are_not_split() {
+    let sandbox = Sandbox::new("one-word-two-shows");
+    let content = concat!(
+        "BT /F1 10 Tf 1 0 0 1 72 700 Tm [(stack)-250(of)] TJ ",
+        "1 0 0 1 108.96 700 Tm [(N)] TJ ",
+        "1 0 0 1 116.28 700 Tm [(identical)-250(layers)] TJ ET"
+    );
+    let path = page_pdf(&sandbox, content);
+    let page = lines::list(&source(&path), 1).expect("строки");
+    assert_eq!(page.lines.len(), 1);
+    assert_eq!(page.lines[0].text, "stack of Nidentical layers");
+}
+
+/// Абзац с отступом — одна рамка.
+///
+/// Строки такого абзаца уже колонки, и прежнее правило («строка кончилась
+/// раньше 82 % ширины колонки») каждую из них считало последней: абзац
+/// распадался на строки, и править его было нельзя.
+#[test]
+fn an_indented_paragraph_is_one_frame() {
+    let sandbox = Sandbox::new("indented-paragraph");
+    let content = concat!(
+        "BT /F1 10 Tf 1 0 0 1 72 700 Tm [(Wide)-250(line)-250(that)-250(sets)-250(the)-250(column)] TJ ",
+        "1 0 0 1 120 688 Tm [(Indented)-250(paragraph)-250(first)-250(line)] TJ ",
+        "1 0 0 1 120 676 Tm [(Indented)-250(paragraph)-250(second)-250(line)] TJ ET"
+    );
+    let path = page_pdf(&sandbox, content);
+    // Рамки без разметки нейросетью: правило группировки — геометрическое.
+    let doc = pdfdoc::load(&path, None).expect("документ");
+    let page_id = pdfdoc::page_ids(&doc)[0];
+    let frames = lines::page_frames(&doc, page_id, 1).expect("рамки");
+    let paragraphs: Vec<&String> = frames
+        .frames
+        .iter()
+        .filter(|frame| frame.kind == layout::FrameKind::Paragraph)
+        .map(|frame| &frame.text)
+        .collect();
+    let indented: Vec<&&String> = paragraphs
+        .iter()
+        .filter(|text| text.contains("Indented"))
+        .collect();
+    assert_eq!(indented.len(), 1, "абзац с отступом — одна рамка: {paragraphs:?}");
+    assert!(
+        indented[0].contains("first line") && indented[0].contains("second line"),
+        "{paragraphs:?}"
+    );
+}
+
 /// Объединённая шапка — одна рамка, а слова соседних ячеек — разные рамки.
 ///
 /// Шапка на всю ширину, под ней две ячейки: вертикаль между ними в шапку не

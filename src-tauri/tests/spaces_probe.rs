@@ -45,6 +45,84 @@ fn has_zero_code(bytes: &[u8]) -> bool {
 
 #[test]
 #[ignore = "нужен файл; запускается вручную"]
+fn lines_and_paragraphs_of_the_real_file() {
+    let Some(path) = sample() else {
+        println!("файла нет: задайте MARINPDF_SPACES_PDF");
+        return;
+    };
+    let source = SourceRef {
+        path: path.to_string_lossy().to_string(),
+        pages: None,
+        password: None,
+    };
+    for page in [1u32, 2, 3] {
+        println!("\n===== страница {page}");
+        let lines = lines::list(&source, page).expect("строки");
+        for line in &lines.lines {
+            println!("строка {} [абзац {}]: «{}»", line.index, line.paragraph, line.text);
+        }
+        for paragraph in &lines.paragraphs {
+            println!("абзац {}: строки {:?} — «{}»", paragraph.index, paragraph.lines, paragraph.text);
+        }
+        let frames = lines::list_frames(&source, page).expect("рамки");
+        // Только абзацы: рамки-строки идут следом и повторяют строки.
+        for frame in frames.frames.iter().filter(|frame| frame.id.starts_with('p')) {
+            println!("рамка {}: {:?} — «{}»", frame.id, frame.bbox, frame.text);
+        }
+    }
+}
+
+/// Перенабор абзаца в его же рамку: строк должно остаться столько же.
+///
+/// Раньше в тексте не было пробелов, и редактор не мог перенести строку по
+/// словам: текст вылезал за рамку («уползал»). С пробелами перенос есть, и
+/// абзац укладывается в свою рамку.
+#[test]
+#[ignore = "нужен файл; запускается вручную"]
+fn a_body_paragraph_keeps_its_lines() {
+    let Some(path) = sample() else {
+        println!("файла нет: задайте MARINPDF_SPACES_PDF");
+        return;
+    };
+    let source = SourceRef {
+        path: path.to_string_lossy().to_string(),
+        pages: None,
+        password: None,
+    };
+    let frames = lines::list_frames(&source, 3).expect("рамки");
+    let frame = frames
+        .frames
+        .iter()
+        .find(|frame| frame.id == "p3")
+        .expect("рамка абзаца");
+    let lines_before = frame.text.lines().count();
+    println!("рамка: {:?} «{}»", frame.bbox, frame.text);
+    let edit = TextFrameEdit {
+        page: 3,
+        frame: frame.id.clone(),
+        spans: frame.spans.clone(),
+        bbox: frame.bbox,
+        alignment: frame.alignment,
+        font_size: Some(frame.font_size),
+        color: Some(frame.color.clone()),
+        line_height: Some(frame.line_height),
+        first_baseline: Some(frame.first_baseline),
+        shift_following: false,
+    };
+    let output = PathBuf::from(
+        std::env::var("MARINPDF_SPACES_OUT")
+            .unwrap_or_else(|_| std::env::temp_dir().join("marinpdf-spaces-out.pdf").to_string_lossy().to_string()),
+    );
+    let report = typeset::commit(&source, &edit, &output).expect("правка");
+    println!(
+        "строк было {lines_before}, стало {}; переполнение: {}",
+        report.lines, report.overflow
+    );
+    println!("отчёт: {:?}", report);
+}
+
+#[test]
+#[ignore = "нужен файл; запускается вручную"]
 fn spaces_of_the_real_file() {
     let Some(path) = sample() else {
         println!("файла нет: задайте MARINPDF_SPACES_PDF");

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use lopdf::{dictionary, Document, Object, Stream};
 use marinpdf_lib::editor::lines;
-use marinpdf_lib::ops::{convert_to, layout_ai, typeset, SourceRef};
+use marinpdf_lib::ops::{convert_to, info, layout_ai, typeset, SourceRef};
 use marinpdf_lib::{pdfium_engine, util};
 
 struct Sandbox {
@@ -68,6 +68,75 @@ fn page_text(path: &Path, page: u16) -> String {
         .iter()
         .filter_map(|c| c.unicode_char())
         .collect::<String>()
+}
+
+/// Строки страницы по знакам PDFium: текст строки, левый край её первого
+/// знака и высота строки.
+///
+/// Знаки идут в порядке чтения, а строки различаются по высоте: знаки одной
+/// строки стоят на одной базовой линии.
+fn lines_by_glyphs(path: &Path) -> Vec<(String, f32, f32)> {
+    let document = pdfium_engine::open(path, None).expect("PDFium открывает результат");
+    let page = document.pages().get(0).expect("страница");
+    let glyphs = info::page_glyphs(&page).expect("знаки страницы");
+    let mut rows: Vec<(String, f32, f32)> = Vec::new();
+    for glyph in glyphs {
+        if glyph.ch.is_whitespace() {
+            continue;
+        }
+        match rows.last_mut() {
+            Some(row) if (row.2 - glyph.rect.y0).abs() < 2.0 => row.0.push(glyph.ch),
+            _ => rows.push((glyph.ch.to_string(), glyph.rect.x0, glyph.rect.y0)),
+        }
+    }
+    rows.into_iter().map(|(text, left, y)| (text, left, y)).collect()
+}
+
+/// PDF с одной страницей и заданным содержимым.
+///
+/// Собираем вручную: в тесте нужна ровно та графика, которую мы хотим, а
+/// собрать её через ядро нечем — ядро пишет текст, а не линейки таблицы.
+fn raw_page_pdf(sandbox: &Sandbox, content: &str) -> PathBuf {
+    let objects: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), content),
+    ];
+    let mut body = String::from("%PDF-1.4\n");
+    let mut offsets: Vec<usize> = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(body.len());
+        body.push_str(&format!("{} 0 obj\n{}\nendobj\n", index + 1, object));
+    }
+    let xref = body.len();
+    body.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1));
+    for offset in &offsets {
+        body.push_str(&format!("{:010} 00000 n \n", offset));
+    }
+    body.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+        objects.len() + 1,
+        xref
+    ));
+    let path = sandbox.path("paragraph.pdf");
+    std::fs::write(&path, body).expect("записать PDF");
+    path
+}
+
+/// Абзац с красной строкой: первая строка на 48 пунктов правее остальных.
+///
+/// Вторая строка — самая длинная: рамка абзаца идёт по её правому краю, и
+/// места под первую строку с отступом хватает.
+fn indented_paragraph_pdf(sandbox: &Sandbox) -> PathBuf {
+    let content = concat!(
+        "BT /F1 10 Tf 1 0 0 1 120 700 Tm [(First)-250(line)] TJ ",
+        "1 0 0 1 72 688 Tm [(Second)-250(line)-250(of)-250(the)-250(paragraph)-250(is)-250(much)-250(longer)] TJ ",
+        "1 0 0 1 72 676 Tm [(Third)-250(line)-250(of)-250(the)-250(paragraph)-250(goes)-250(on)] TJ ",
+        "1 0 0 1 72 664 Tm [(Fourth)-250(line)] TJ ET"
+    );
+    raw_page_pdf(sandbox, content)
 }
 
 /// Два абзаца с пустой строкой между ними: рамки обязаны получиться разными.
@@ -599,5 +668,214 @@ fn an_edited_paragraph_changes_the_page() {
         !report.outcome.notes.iter().any(|note| note.contains("не хватило букв")),
         "шрифт подменён системным: {:?}",
         report.outcome.notes
+    );
+}
+
+/// Правка абзаца не теряет красную строку.
+///
+/// Отступ первой строки — часть абзаца, а не оформление прогона. Перенабор без
+/// него ставил первую строку вровень с остальными, и абзац после правки
+/// выглядел иначе, чем прежде.
+#[test]
+fn an_edited_paragraph_keeps_its_first_line_indent() {
+    if !pdfium_engine::is_available() {
+        println!("PDFium недоступен — пропуск");
+        return;
+    }
+    let sandbox = Sandbox::new("frames-indent");
+    let pdf = indented_paragraph_pdf(&sandbox);
+    let frames = lines::list_frames(&source(&pdf), 1).expect("рамки страницы");
+    let frame = frames
+        .frames
+        .iter()
+        .find(|frame| frame.text.contains("First"))
+        .unwrap_or_else(|| panic!("абзаца нет среди рамок: {frames:#?}"));
+    // Отступ абзаца — 48 пунктов: на столько первая строка стоит правее второй.
+    assert!((frame.indent - 48.0).abs() < 2.0, "отступ: {}", frame.indent);
+
+    // Правка: дописываем слово к первой строке абзаца. Вторую строку не трогаем:
+    // она идёт по ширине рамки, и лишнее слово перенесло бы её на новую строку.
+    let mut spans = frame.spans.clone();
+    let last = spans.len() - 1;
+    spans[last].text = spans[last].text.replacen('\n', " now\n", 1);
+    let edit = typeset::TextFrameEdit {
+        page: 1,
+        frame: frame.id.clone(),
+        spans,
+        bbox: frame.bbox,
+        alignment: frame.alignment,
+        font_size: Some(frame.font_size),
+        color: Some(frame.color.clone()),
+        line_height: Some(frame.line_height),
+        first_baseline: Some(frame.first_baseline),
+        shift_following: false,
+    };
+    let output = sandbox.path("edited.pdf");
+    let report = typeset::commit(&source(&pdf), &edit, &output).expect("запись правки");
+    assert!(report.lines >= 2, "строк после правки: {}", report.lines);
+
+    // Первая строка осталась с отступом, вторая — по левому краю колонки.
+    let mut rows = lines_by_glyphs(&output);
+    rows.sort_by(|a, b| b.2.total_cmp(&a.2));
+    println!("строки после правки: {rows:?}");
+    assert!(rows.len() >= 3, "строк на странице: {rows:?}");
+    assert!((rows[0].1 - 120.0).abs() < 2.0, "первая строка: {:?}", rows[0]);
+    assert!((rows[1].1 - 72.0).abs() < 2.0, "вторая строка: {:?}", rows[1]);
+    assert!(rows[0].0.starts_with("First"), "первая строка: {:?}", rows[0]);
+    assert!(rows[1].0.starts_with("Second"), "вторая строка: {:?}", rows[1]);
+}
+
+/// Поток содержимого страницы файла.
+fn page_content(path: &Path) -> Vec<u8> {
+    let doc = lopdf::Document::load(path).expect("файл");
+    let page_id = doc.get_pages().into_iter().next().expect("страница").1;
+    doc.get_page_content(page_id)
+}
+
+/// Страница со шрифтом, у которого `/ToUnicode` отдаёт «-» и для чужого кода.
+///
+/// Так устроены шрифты TeX: код `0xAD` в них — перенос в шрифте, и `/ToUnicode`
+/// называет его дефисом, хотя нарисуется там «›». Настоящий дефис — код 45.
+fn hyphen_font_pdf(sandbox: &Sandbox) -> PathBuf {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let page_id = doc.new_object_id();
+    let content_id = doc.new_object_id();
+    let font_id = doc.new_object_id();
+    let cmap_id = doc.new_object_id();
+
+    let cmap = concat!(
+        "/CIDInit /ProcSet findresource begin\n",
+        "12 dict begin\n",
+        "begincmap\n",
+        "/CIDSystemInfo << /Registry (Test) /Ordering (Test) /Supplement 0 >> def\n",
+        "/CMapName /Test-UCS2 def\n",
+        "/CMapType 2 def\n",
+        "1 begincodespacerange\n",
+        "<00> <FF>\n",
+        "endcodespacerange\n",
+        "1 beginbfrange\n",
+        "<20> <7E> <0020>\n",
+        "endbfrange\n",
+        "1 beginbfchar\n",
+        "<AD> <002D>\n",
+        "endbfchar\n",
+        "endcmap\n",
+        "CMapName currentdict /CMap defineresource pop\n",
+        "end\n",
+        "end\n"
+    );
+    doc.objects.insert(
+        cmap_id,
+        Object::Stream(Stream::new(dictionary! {}, cmap.as_bytes().to_vec())),
+    );
+    doc.objects.insert(
+        font_id,
+        dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+            "Encoding" => dictionary! {
+                "Type" => "Encoding",
+                // Код 173 в шрифте — перенос, а не дефис: так его и называют.
+                "Differences" => vec![Object::Integer(173), Object::Name(b"hyphen".to_vec())],
+            },
+            "ToUnicode" => cmap_id,
+        }
+        .into(),
+    );
+    let content = "BT /F1 12 Tf 1 0 0 1 72 700 Tm (well-known) Tj ET";
+    doc.objects.insert(
+        content_id,
+        Object::Stream(Stream::new(dictionary! {}, content.as_bytes().to_vec())),
+    );
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => Object::Integer(1),
+        }
+        .into(),
+    );
+    doc.objects.insert(
+        page_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Integer(842),
+                Object::Integer(595),
+            ],
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F1" => font_id },
+            },
+            "Contents" => content_id,
+        }
+        .into(),
+    );
+    let catalog_id = doc.new_object_id();
+    doc.objects.insert(
+        catalog_id,
+        dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        }
+        .into(),
+    );
+    doc.trailer.set("Root", catalog_id);
+    let output = sandbox.path("hyphen.pdf");
+    doc.save(&output).expect("сохранить страницу");
+    output
+}
+
+/// Дефис пишется кодом шрифта страницы, а не тем, что отдан в `/ToUnicode`.
+///
+/// У шрифтов TeX `/ToUnicode` отдаёт «-» и для кода `0xAD` — переноса в шрифте, —
+/// хотя нарисуется там «›». Если писать текст по `/ToUnicode`, дефис уходит на
+/// чужой код: в правленом файле вместо переноса окажется пустое место, а слово
+/// разорвётся без дефиса. Кодировка шрифта (`/Encoding` + `/Differences`) решает,
+/// какой глиф нарисует код, — значит, писать надо её кодами.
+#[test]
+fn a_hyphen_is_written_with_the_code_of_the_page_font() {
+    let sandbox = Sandbox::new("frames-hyphen");
+    let pdf = hyphen_font_pdf(&sandbox);
+    let frames = lines::list_frames(&source(&pdf), 1).expect("рамки страницы");
+    let frame = frames
+        .frames
+        .iter()
+        .find(|frame| frame.text.contains("well"))
+        .unwrap_or_else(|| panic!("абзаца нет среди рамок: {frames:#?}"));
+    assert_eq!(frame.text.trim(), "well-known", "текст рамки: {:?}", frame.text);
+
+    let edit = typeset::TextFrameEdit {
+        page: 1,
+        frame: frame.id.clone(),
+        spans: frame.spans.clone(),
+        bbox: frame.bbox,
+        alignment: frame.alignment,
+        font_size: Some(frame.font_size),
+        color: Some(frame.color.clone()),
+        line_height: Some(frame.line_height),
+        first_baseline: Some(frame.first_baseline),
+        shift_following: false,
+    };
+    let output = sandbox.path("edited.pdf");
+    typeset::commit(&source(&pdf), &edit, &output).expect("запись правки");
+
+    let content = page_content(&output);
+    let at = content
+        .windows(4)
+        .position(|window| window == b"well")
+        .unwrap_or_else(|| panic!("текста на странице нет: {:?}", String::from_utf8_lossy(&content)));
+    // Дефис — код 45, а не 173: по кодировке шрифта.
+    assert_eq!(
+        content[at + 4],
+        45,
+        "дефис записан кодом {}: {:?}",
+        content[at + 4],
+        String::from_utf8_lossy(&content[at..(at + 12).min(content.len())])
     );
 }

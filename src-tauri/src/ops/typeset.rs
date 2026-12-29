@@ -1026,6 +1026,21 @@ fn layout(
 /// Сотая пункта: меньше, чем различает любое устройство вывода.
 const FRAME_EPSILON: f32 = 0.01;
 
+/// На сколько пробел растёт и ужимается при выключке по формату.
+///
+/// TeX ужимает пробел до трети ширины и растягивает в полтора раза, Word —
+/// примерно так же. Наша ширина строки считается без кернинга, поэтому
+/// недостающее место выходит больше, чем у TeX, и границу берём с запасом.
+const SPACE_STRETCH: f32 = 1.0;
+const SPACE_SHRINK: f32 = 0.4;
+
+/// Доля ширины рамки, ниже которой строка исходной вёрстки не растягивается.
+///
+/// Строка выключенного абзаца заполняет колонку; строка, поставленная
+/// человеком, обычно короче. Растянутая короткая строка выглядела бы
+/// разорванной.
+const FULL_LINE: f32 = 0.8;
+
 /// Правка рамки текста.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1563,6 +1578,14 @@ fn pieces_of(styled: &FrameStyled) -> Vec<FramePiece> {
         }
         let lines = hard_lines(&span.text);
         for (number, (start, end)) in lines.iter().enumerate() {
+            // Пустая строка в самом конце прогона — следствие перевода строки
+            // в его конце: перенос уже несёт кусок перед собой, а пустая строка
+            // сверху добавила бы лишнюю. Так выходило, когда строку начинал
+            // другой шрифт (формула): абзац становился на строку выше рамки,
+            // и текст вылезал из неё.
+            if number + 1 == lines.len() && end == start && span.text.ends_with('\n') {
+                continue;
+            }
             let line = &span.text[*start..*end];
             let wraps = textfont::wrap_pieces(line, |piece| styled.width(index, piece));
             if wraps.is_empty() {
@@ -1768,31 +1791,199 @@ fn place_alone(
     }
 }
 
-/// Жадный перенос кусков по строкам: следующий кусок идёт в строку, пока
-/// влезает; не влез — переносится по слогам или уходит на новую строку.
-fn fill(pieces: Vec<FramePiece>, styled: &FrameStyled, width: f32) -> Vec<Vec<FramePiece>> {
+/// Строки рамки в том виде, в каком их набрал документ.
+///
+/// Документ ужимал строки под свою колонку, и по метрикам ядра такая строка
+/// выходит шире на пару процентов. Набор берёт ширину из документа: строка
+/// остаётся строкой, а её пробелы встают так, как стояли в документе.
+struct OriginalLines<'a> {
+    /// Текст рамки: его строки разделены переводом строки.
+    text: &'a str,
+    /// Ширина каждой строки текста, в том же порядке.
+    widths: &'a [f32],
+    /// С какой строки искать следующую: строки идут по порядку.
+    taken: usize,
+}
+
+impl OriginalLines<'_> {
+    /// Ширина строки документа с таким текстом.
+    ///
+    /// `None` — такой строки в документе нет: человек её переписал, и набор
+    /// ведёт её по-своему.
+    fn width_of(&mut self, line: &str) -> Option<f32> {
+        for (index, original) in self.text.split('\n').enumerate() {
+            if index < self.taken {
+                continue;
+            }
+            if original.trim_end_matches('\r') == line {
+                self.taken = index + 1;
+                return self.widths.get(index).copied();
+            }
+        }
+        None
+    }
+}
+
+/// Текст строки по её кускам: слово, пробелы за ним, слово, пробелы…
+fn group_text(group: &[FramePiece], styled: &FrameStyled) -> String {
+    let mut out = String::new();
+    for piece in group {
+        let text = styled.spans[piece.span].text.as_str();
+        out.push_str(&text[piece.start..piece.end]);
+        if piece.gap_end > piece.end {
+            out.push_str(&text[piece.end..piece.gap_end]);
+        }
+    }
+    out
+}
+
+/// Пробелы строки так, чтобы строка стала шириной `target`.
+///
+/// Пробелы в строке документа ужаты под его колонку; набор ужимает их так
+/// же — и строка встаёт на те же места, что и в документе.
+fn set_gaps(group: &mut [FramePiece], target: f32) {
+    let gaps = group.len().saturating_sub(1);
+    if gaps == 0 {
+        return;
+    }
+    let words: f32 = group.iter().map(|piece| piece.width).sum();
+    let gap = ((target - words) / gaps as f32).max(0.0);
+    for piece in group.iter_mut().take(gaps) {
+        piece.gap = gap;
+    }
+}
+
+/// Набор кусков по строкам.
+///
+/// Строка исходной вёрстки — не перенос набора, а строка документа: её ширину
+/// задал сам документ, и набор не вправе её переставлять. Такая строка
+/// остаётся строкой: берёт свою ширину из документа и ужимает пробелы так же,
+/// как это сделал документ. Не помещается — набирается заново, по словам, как
+/// любой набор.
+///
+/// `original` — строки рамки в том виде, в каком их набрал документ. Без них
+/// набор меряет строку своими метриками, и строка документа — шире их на пару
+/// процентов — переносится заново, а абзац вырастает на строку.
+///
+/// `first_width` — ширина первой строки: у неё отступ первой строки, и места
+/// под текст остаётся меньше, чем под остальные строки.
+fn fill(
+    pieces: Vec<FramePiece>,
+    styled: &FrameStyled,
+    width: f32,
+    first_width: f32,
+    mut original: Option<OriginalLines<'_>>,
+) -> Vec<Vec<FramePiece>> {
     let mut lines: Vec<Vec<FramePiece>> = Vec::new();
+    // Строка исходной вёрстки — куски, кончающиеся переводом строки.
+    let mut group: Vec<FramePiece> = Vec::new();
+    for piece in pieces {
+        let brk = piece.brk;
+        group.push(piece);
+        if !brk {
+            continue;
+        }
+        // Первая строка абзаца уже остальных: у неё отступ первой строки.
+        let limit = if lines.is_empty() { first_width } else { width };
+        // Строка документа: её ширина известна, и набор не переносит её
+        // заново — пробелы встают так, как стояли в документе.
+        if let Some(original) = original.as_mut() {
+            let text = group_text(&group, styled);
+            if let Some(target) = original.width_of(&text) {
+                if target <= limit + FRAME_EPSILON {
+                    set_gaps(&mut group, target);
+                    let (natural, _) = line_measure(&group);
+                    if natural <= limit + FRAME_EPSILON {
+                        lines.push(std::mem::take(&mut group));
+                        continue;
+                    }
+                }
+            }
+        }
+        let (natural, shrink) = line_measure(&group);
+        if natural <= limit + shrink + FRAME_EPSILON {
+            lines.push(std::mem::take(&mut group));
+            continue;
+        }
+        // Строка не помещается даже с ужимом пробелов: набираем её заново.
+        wrap_group(std::mem::take(&mut group), styled, width, first_width, &mut lines);
+    }
+    // Хвост без перевода строки — обычный набор: его слова переносятся.
+    if !group.is_empty() {
+        wrap_group(group, styled, width, first_width, &mut lines);
+    }
+    lines
+}
+
+/// Ширина строки и на сколько её можно ужать пробелами.
+///
+/// Промежуток ужимается только после настоящего слова: ведущий отступ
+/// абзаца ужимать незачем.
+fn line_measure(line: &[FramePiece]) -> (f32, f32) {
+    let mut width: f32 = line.iter().map(|piece| piece.width).sum();
+    let mut shrink = 0.0f32;
+    for pair in line.windows(2) {
+        let gap = pair[0].gap;
+        width += gap;
+        if gap > 0.0 && pair[0].end > pair[0].start {
+            shrink += gap * SPACE_SHRINK;
+        }
+    }
+    (width, shrink)
+}
+
+/// Жадный перенос кусков по строкам: следующий кусок идёт в строку, пока
+/// влезает; не влез — переносится по слокам или уходит на новую строку.
+fn wrap_group(
+    group: Vec<FramePiece>,
+    styled: &FrameStyled,
+    width: f32,
+    first_width: f32,
+    lines: &mut Vec<Vec<FramePiece>>,
+) {
     let mut current: Vec<FramePiece> = Vec::new();
     let mut filled = 0.0f32;
-    for piece in pieces {
+    // На сколько строка может ужаться промежутками: строка, которая чуть шире
+    // рамки, иначе распалась бы на две, и абзац вырос бы высоты.
+    let mut shrinkable = 0.0f32;
+    for piece in group {
+        // Первая строка абзаца уже остальных: у неё отступ первой строки.
+        let limit = if lines.is_empty() { first_width } else { width };
         let text = styled.spans[piece.span].text.as_str();
         let gap = current.last().map_or(0.0, |last| last.gap);
-        if filled + gap + piece.width <= width + FRAME_EPSILON {
-            filled += gap + piece.width;
+        // Промежуток ужимается только после настоящего слова.
+        let gap_shrink = current.last().map_or(0.0, |last| {
+            if last.end > last.start {
+                last.gap * SPACE_SHRINK
+            } else {
+                0.0
+            }
+        });
+        let natural = filled + gap + piece.width;
+        // Строка исходной вёрстки шире рамки на пару пунктов: её пробелы
+        // ужимаются, и строка остаётся на месте. Строку, которую переносили
+        // мы, ужимать нельзя — её перенос правильный.
+        let fits = natural <= limit + FRAME_EPSILON
+            || (piece.brk && natural <= limit + shrinkable + gap_shrink + FRAME_EPSILON);
+        if fits {
+            filled = natural;
+            shrinkable += gap_shrink;
             let brk = piece.brk;
             current.push(piece);
             if brk {
                 lines.push(std::mem::take(&mut current));
                 filled = 0.0;
+                shrinkable = 0.0;
             }
             continue;
         }
         if !current.is_empty() {
-            if let Some((head, tail)) = split_to_fit(&piece, text, width - filled - gap, styled) {
+            if let Some((head, tail)) = split_to_fit(&piece, text, limit - filled - gap, styled) {
                 let brk = tail.brk;
                 current.push(head);
                 lines.push(std::mem::take(&mut current));
                 filled = tail.width;
+                shrinkable = 0.0;
                 current.push(tail);
                 if brk {
                     lines.push(std::mem::take(&mut current));
@@ -1801,9 +1992,11 @@ fn fill(pieces: Vec<FramePiece>, styled: &FrameStyled, width: f32) -> Vec<Vec<Fr
                 continue;
             }
             lines.push(std::mem::take(&mut current));
+            filled = 0.0;
         }
         let brk = piece.brk;
-        place_alone(piece, text, width, styled, &mut lines, &mut current, &mut filled);
+        place_alone(piece, text, limit, styled, &mut *lines, &mut current, &mut filled);
+        shrinkable = 0.0;
         if brk && !current.is_empty() {
             lines.push(std::mem::take(&mut current));
             filled = 0.0;
@@ -1812,9 +2005,7 @@ fn fill(pieces: Vec<FramePiece>, styled: &FrameStyled, width: f32) -> Vec<Vec<Fr
     if !current.is_empty() {
         lines.push(current);
     }
-    lines
 }
-
 /// Прогон строки: текст одного оформления и его место.
 #[derive(Debug, Clone, PartialEq)]
 struct FrameRun {
@@ -1839,15 +2030,27 @@ fn spaces(text: &str) -> String {
 }
 
 /// Верстает текст рамки в прямоугольник frame (система строки, ось Y вверх).
+///
+/// `indent` — отступ первой строки, «красная строка»: первая строка абзаца
+/// начинается на него правее остальных, и места под текст у неё меньше.
 fn lay_out(
     styled: &FrameStyled,
     frame: Rect,
     line_height: f32,
     first_baseline: f32,
     align: TextAlign,
+    indent: f32,
+    original: Option<OriginalLines<'_>>,
 ) -> Vec<FrameLaidLine> {
     let width = frame.width();
-    let lines = fill(pieces_of(styled), styled, width);
+    let indent = indent.max(0.0).min(width.max(0.0));
+    let lines = fill(
+        pieces_of(styled),
+        styled,
+        width,
+        (width - indent).max(0.0),
+        original,
+    );
     let whole: String = styled.spans.iter().map(|span| span.text.as_str()).collect();
     let rtl = textfont::is_rtl(&whole);
     let count = lines.len();
@@ -1855,29 +2058,55 @@ fn lay_out(
         .into_iter()
         .enumerate()
         .map(|(index, line)| {
-            let ends_paragraph = index + 1 == count || line.last().is_some_and(|piece| piece.brk);
+            // Отступ есть только у первой строки абзаца.
+            let shift = if index == 0 { indent } else { 0.0 };
+            let avail = width - shift;
+            // Последняя строка абзаца в выключку не идёт: она короткая.
+            let last_line = index + 1 == count;
             let natural: f32 = line.iter().map(|piece| piece.width).sum::<f32>()
                 + line.windows(2).map(|pair| pair[0].gap).sum::<f32>();
             // Растяжимый промежуток — только после настоящего слова: ведущий
             // отступ абзаца растягивать незачем.
-            let stretchable = line
+            let gaps: Vec<f32> = line
                 .windows(2)
                 .filter(|pair| pair[0].gap > 0.0 && pair[0].end > pair[0].start)
-                .count();
-            let justify = align == TextAlign::Justify && !ends_paragraph && stretchable > 0 && !rtl;
-            let extra = if justify {
-                (width - natural).max(0.0) / stretchable as f32
+                .map(|pair| pair[0].gap)
+                .collect();
+            let gap_total: f32 = gaps.iter().sum();
+            let stretchable = gaps.len();
+            // Строка, кончающаяся переносом, — строка исходной вёрстки: её
+            // ширину задал документ. Короткую такую строку растягивать нельзя:
+            // перенос поставил человек, и слова разъехались бы.
+            let hard = line.last().is_some_and(|piece| piece.brk);
+            let full = natural >= avail * FULL_LINE;
+            let justify = align == TextAlign::Justify
+                && !last_line
+                && stretchable > 0
+                && !rtl
+                && (!hard || full);
+            // Не хватает места — пробелы ужимаются: строка исходной вёрстки
+            // шире рамки на пару пунктов, и без ужима она распалась бы на две.
+            let deficit = natural - avail;
+            let stretch = if justify && deficit < 0.0 {
+                (-deficit / gap_total).min(SPACE_STRETCH)
             } else {
                 0.0
             };
+            let shrink = if deficit > 0.0 && hard && stretchable > 0 && !rtl {
+                (deficit / gap_total).min(SPACE_SHRINK)
+            } else {
+                0.0
+            };
+            // Ширина строки после растяжения и ужима.
+            let placed = natural + gap_total * (stretch - shrink);
             let align = match (align, rtl) {
                 (TextAlign::Left | TextAlign::Justify, true) => TextAlign::Right,
                 (other, _) => other,
             };
             let start = match align {
-                TextAlign::Left | TextAlign::Justify => frame.x0,
-                TextAlign::Center => frame.x0 + (width - natural).max(0.0) / 2.0,
-                TextAlign::Right => frame.x1 - natural,
+                TextAlign::Left | TextAlign::Justify => frame.x0 + shift,
+                TextAlign::Center => frame.x0 + shift + (avail - placed).max(0.0) / 2.0,
+                TextAlign::Right => frame.x1 - placed,
             };
             let mut runs: Vec<FrameRun> = Vec::new();
             let mut x = start;
@@ -1893,8 +2122,13 @@ fn lay_out(
                     (0.0, String::new())
                 } else {
                     let previous = &line[at - 1];
-                    let stretched = justify && previous.gap > 0.0 && previous.end > previous.start;
-                    let gap = previous.gap + if stretched { extra } else { 0.0 };
+                    // Промежуток тянется или ужимается вместе со строкой.
+                    let elastic = previous.gap > 0.0 && previous.end > previous.start;
+                    let gap = if elastic {
+                        previous.gap * (1.0 + stretch - shrink)
+                    } else {
+                        previous.gap
+                    };
                     // Пробелы за предыдущим словом лежат в его же прогоне: на
                     // границе прогонов `piece.start` — смещение в другом тексте.
                     let between = spaces(&styled.spans[previous.span].text[previous.end..previous.gap_end]);
@@ -1902,7 +2136,7 @@ fn lay_out(
                 };
                 x += gap;
                 match runs.last_mut() {
-                    Some(run) if run.span == piece.span && !justify => {
+                    Some(run) if run.span == piece.span && !justify && shrink <= 0.0 => {
                         run.text.push_str(&between);
                         run.text.push_str(&body);
                         run.width += gap + piece.width;
@@ -1930,11 +2164,12 @@ fn lay_out(
             }
             if rtl {
                 // Строка справа налево начинается от правого края: прогоны идут
-                // в порядке чтения, каждый — от своего правого края.
+                // в порядке чтения, каждый — от своего правого края. Отступ первой
+                // строки отсчитывается от правого края же.
                 let right = match align {
-                    TextAlign::Right | TextAlign::Justify => frame.x1,
-                    TextAlign::Left => frame.x0 + natural,
-                    TextAlign::Center => frame.x0 + (width + natural) / 2.0,
+                    TextAlign::Right | TextAlign::Justify => frame.x1 - shift,
+                    TextAlign::Left => frame.x0 + shift + placed,
+                    TextAlign::Center => frame.x0 + (avail + natural) / 2.0,
                 };
                 let mut cursor = right;
                 for run in runs.iter_mut() {
@@ -2392,14 +2627,35 @@ pub fn commit_text_frame_with(
         .filter(|offset| offset.is_finite() && *offset > 0.0)
         .or_else(|| target.map(|frame| frame.info.first_baseline))
         .unwrap_or_else(|| default_first_baseline(&styled, line_height));
-    let laid = lay_out(&styled, frame, line_height, first_baseline, edit.alignment);
-    let descent = styled
-        .face(0)
-        .map_or(base_size * 0.25, |face| face.descent(base_size).abs());
+    // Отступ первой строки («красная строка») — свойство абзаца: он держится
+    // и после правки, иначе первая строка встала бы вровень с остальными.
+    let indent = target.map_or(0.0, |frame| frame.info.indent.max(0.0));
+    // Строки рамки в том виде, в каком их набрал документ: их ширина нужна
+    // набору, чтобы он не переносил строку заново.
+    let original = target.map(|frame| OriginalLines {
+        text: frame.info.text.as_str(),
+        widths: frame.info.line_widths.as_slice(),
+        taken: 0,
+    });
+    let laid = lay_out(
+        &styled,
+        frame,
+        line_height,
+        first_baseline,
+        edit.alignment,
+        indent,
+        original,
+    );
+    // Высота текста — по базовым линиям.
+    //
+    // Высота рамки у готового абзаца — по чернилам, а последняя строка
+    // заканчивается выше спуска шрифта. Сравнивать высоту текста с высотой
+    // рамки напрямую — значит видеть переполнение там, где его нет: рамка
+    // всегда на спуск шрифта короче текста.
     let text_height = if laid.is_empty() {
         0.0
     } else {
-        first_baseline + (laid.len() - 1) as f32 * line_height + descent
+        first_baseline + (laid.len() - 1) as f32 * line_height
     };
     let overflow = text_height > frame.height() + FRAME_EPSILON;
 
@@ -3400,7 +3656,7 @@ mod frame_tests {
         let faces = plain_faces();
         let styled = styled(&spans, &faces);
         // Ширина рамки — 10 знаков кеглем 10.
-        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 50.0, 100.0), 12.0, 10.0, TextAlign::Left);
+        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 50.0, 100.0), 12.0, 10.0, TextAlign::Left, 0.0, None);
         assert_eq!(texts(&lines), ["one two", "three four"]);
         assert!((lines[0].baseline - 90.0).abs() < 1e-4);
         assert!((lines[1].baseline - 78.0).abs() < 1e-4);
@@ -3412,7 +3668,7 @@ mod frame_tests {
         let faces = plain_faces();
         let styled = styled(&spans, &faces);
         // 30 pt — это 6 знаков: слово длиннее строки и режется по слогам.
-        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 30.0, 100.0), 12.0, 10.0, TextAlign::Left);
+        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 30.0, 100.0), 12.0, 10.0, TextAlign::Left, 0.0, None);
         assert!(lines.len() >= 2, "строк: {}", lines.len());
         assert!(lines[0].runs[0].text.ends_with('-'), "{}", lines[0].runs[0].text);
         let joined: String = lines
@@ -3433,7 +3689,7 @@ mod frame_tests {
         let faces = plain_faces();
         let styled = styled(&spans, &faces);
         // «да » — три знака из десяти: в остатке строки помещается «элек-».
-        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 50.0, 100.0), 12.0, 10.0, TextAlign::Left);
+        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 50.0, 100.0), 12.0, 10.0, TextAlign::Left, 0.0, None);
         assert!(lines.len() >= 2, "{:?}", texts(&lines));
         // Слово разорвано переносом, а весь текст собран обратно без потерь.
         assert!(
@@ -3449,7 +3705,7 @@ mod frame_tests {
         let spans = [span("aa bb cc dd ee ff")];
         let faces = plain_faces();
         let styled = styled(&spans, &faces);
-        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 45.0, 100.0), 12.0, 10.0, TextAlign::Justify);
+        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 45.0, 100.0), 12.0, 10.0, TextAlign::Justify, 0.0, None);
         assert_eq!(lines.len(), 2);
         // Первая строка растянута до правого края рамки.
         let last = lines[0].runs.last().expect("прогоны первой строки");
@@ -3461,15 +3717,31 @@ mod frame_tests {
         assert!((lines[1].runs[0].width - 40.0).abs() < 1e-3);
     }
 
+    /// Отступ первой строки — «красная строка».
+    ///
+    /// Первая строка абзаца начинается на отступ правее, а места под текст у
+    /// неё меньше: иначе она вылезла бы за край рамки.
+    #[test]
+    fn the_first_line_keeps_the_paragraph_indent() {
+        let spans = [span("aa bb\ncc dd")];
+        let faces = plain_faces();
+        let styled = styled(&spans, &faces);
+        let frame = Rect::new(0.0, 0.0, 50.0, 100.0);
+        let lines = lay_out(&styled, frame, 12.0, 10.0, TextAlign::Left, 10.0, None);
+        assert_eq!(lines.len(), 2);
+        assert!((lines[0].runs[0].x - 10.0).abs() < 1e-3, "{}", lines[0].runs[0].x);
+        assert!((lines[1].runs[0].x - 0.0).abs() < 1e-3, "{}", lines[1].runs[0].x);
+    }
+
     #[test]
     fn lines_are_centred_and_right_aligned() {
         let spans = [span("aa bb")];
         let faces = plain_faces();
         let styled = styled(&spans, &faces);
         let frame = Rect::new(0.0, 0.0, 50.0, 100.0);
-        let centre = lay_out(&styled, frame, 12.0, 10.0, TextAlign::Center);
+        let centre = lay_out(&styled, frame, 12.0, 10.0, TextAlign::Center, 0.0, None);
         assert!((centre[0].runs[0].x - 12.5).abs() < 1e-3, "{}", centre[0].runs[0].x);
-        let right = lay_out(&styled, frame, 12.0, 10.0, TextAlign::Right);
+        let right = lay_out(&styled, frame, 12.0, 10.0, TextAlign::Right, 0.0, None);
         assert!((right[0].runs[0].x - 25.0).abs() < 1e-3, "{}", right[0].runs[0].x);
     }
 
@@ -3478,9 +3750,119 @@ mod frame_tests {
         let spans = [span("aa bb\ncc")];
         let faces = plain_faces();
         let styled = styled(&spans, &faces);
-        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 50.0, 100.0), 12.0, 10.0, TextAlign::Justify);
+        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 50.0, 100.0), 12.0, 10.0, TextAlign::Justify, 0.0, None);
         assert_eq!(texts(&lines), ["aa bb", "cc"]);
         assert_eq!(lines[0].runs.len(), 1);
+    }
+
+    /// Строка исходной вёрстки набором не переносится.
+    ///
+    /// Документ набирал строку по ширине колонки и ужимал пробелы: строка
+    /// выходит за рамку на пару пунктов, но ужимом пробелов влезает. Набор
+    /// такую строку переносил заново — строк становилось больше, и рамка
+    /// говорила, что текст не помещается, хотя человек ничего не менял.
+    #[test]
+    fn an_original_line_is_not_wrapped_again() {
+        let spans = [span("a b c d e f g")];
+        let faces = plain_faces();
+        let styled = styled(&spans, &faces);
+        // Строка — 65 пунктов: семь знаков и шесть пробелов по полкегля.
+        // Рамка уже: пробелы ужмутся, и строка останется строкой.
+        let lines = lay_out(
+            &styled,
+            Rect::new(0.0, 0.0, 54.0, 100.0),
+            12.0,
+            10.0,
+            TextAlign::Justify,
+            0.0,
+            None,
+        );
+        assert_eq!(texts(&lines), ["a b c d e f g"]);
+        // Правый край строки — по краю рамки: пробелы ужаты ровно настолько,
+        // насколько не хватило места.
+        let last = lines[0].runs.last().expect("прогоны строки");
+        assert!(
+            (last.x + last.width - 54.0).abs() < 1e-3,
+            "правый край {}",
+            last.x + last.width
+        );
+    }
+
+    /// Строка, которая не влезает даже с ужимом пробелов, набирается заново:
+    /// её перенос сделал человек, и он правильный.
+    #[test]
+    fn a_line_too_wide_even_for_squeezed_spaces_is_wrapped() {
+        let spans = [span("a b c d e f g")];
+        let faces = plain_faces();
+        let styled = styled(&spans, &faces);
+        let lines = lay_out(
+            &styled,
+            Rect::new(0.0, 0.0, 40.0, 100.0),
+            12.0,
+            10.0,
+            TextAlign::Left,
+            0.0,
+            None,
+        );
+        assert_eq!(texts(&lines), ["a b c d", "e f g"]);
+    }
+    /// Строка документа остаётся строкой: ширину ей даёт документ.
+    ///
+    /// Документ ужимал строку под свою колонку, и по метрикам набора она
+    /// выходит шире рамки. Набор переносил такую строку заново — и абзац
+    /// вырастал на строку, хотя человек ничего не менял.
+    #[test]
+    fn a_line_of_the_document_keeps_the_width_of_the_document() {
+        let spans = [span("aaa bb cc dd\neee ff gg hh")];
+        let faces = plain_faces();
+        let styled = styled(&spans, &faces);
+        let frame = Rect::new(0.0, 0.0, 50.0, 100.0);
+        // Без документа строка шире рамки даже с ужимом пробелов: набор
+        // переносит её заново, и строк становится больше.
+        let laid = lay_out(&styled, frame, 12.0, 10.0, TextAlign::Left, 0.0, None);
+        assert_eq!(texts(&laid), ["aaa bb cc", "dd", "eee ff gg", "hh"]);
+        // С шириной из документа строка остаётся строкой.
+        let original = OriginalLines {
+            text: "aaa bb cc dd\neee ff gg hh",
+            widths: &[50.0, 50.0],
+            taken: 0,
+        };
+        let laid = lay_out(
+            &styled,
+            frame,
+            12.0,
+            10.0,
+            TextAlign::Left,
+            0.0,
+            Some(original),
+        );
+        assert_eq!(texts(&laid), ["aaa bb cc dd", "eee ff gg hh"]);
+        let width: f32 = laid[0].runs.iter().map(|run| run.width).sum();
+        assert!((width - 50.0).abs() < 1e-3, "ширина строки {width}");
+    }
+
+    /// Прогон, кончающийся переводом строки, не добавляет пустой строки.
+    ///
+    /// Так выходило, когда строку начинал другой шрифт (формула): перевод
+    /// строки закрывал прогон, а пустая строка после него поднимала абзац на
+    /// строку выше рамки — текст вылезал из неё.
+    #[test]
+    fn a_span_ending_with_a_break_does_not_add_an_empty_line() {
+        let spans = [span("aa bb\n"), span("cc")];
+        let faces = plain_faces();
+        let styled = styled(&spans, &faces);
+        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 50.0, 100.0), 12.0, 10.0, TextAlign::Left, 0.0, None);
+        assert_eq!(texts(&lines), ["aa bb", "cc"]);
+    }
+
+    /// Пустая строка внутри прогона — отступ между абзацами, и она остаётся.
+    #[test]
+    fn an_empty_line_inside_a_span_stays() {
+        let spans = [span("aa\n\nbb")];
+        let faces = plain_faces();
+        let styled = styled(&spans, &faces);
+        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 50.0, 100.0), 12.0, 10.0, TextAlign::Left, 0.0, None);
+        assert_eq!(texts(&lines), ["aa", "", "bb"]);
     }
 
     #[test]
@@ -3490,7 +3872,7 @@ mod frame_tests {
         let spans = [span("plain "), bold];
         let faces = plain_faces();
         let styled = styled(&spans, &faces);
-        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 200.0, 100.0), 12.0, 10.0, TextAlign::Left);
+        let lines = lay_out(&styled, Rect::new(0.0, 0.0, 200.0, 100.0), 12.0, 10.0, TextAlign::Left, 0.0, None);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].runs.len(), 2);
         assert_eq!(lines[0].runs[0].text, "plain ");
@@ -3732,6 +4114,10 @@ mod frame_tests {
 
     /// Тот же документ, но в `/ToUnicode` шрифта нет дефиса: подмножество
     /// страницы, на которой ни одного переноса не было.
+    ///
+    /// Шрифт встроенный — иначе подмножества нет: у обычного шрифта страницы
+    /// есть все коды кодировки, дефис в том числе, и «нет дефиса» говорить
+    /// не о чем.
     fn document_without_hyphen(content: &[u8]) -> (Document, ObjectId, ObjectId) {
         let (mut doc, page, font_id) = document_with_widths(content);
         let mut body = String::new();
@@ -3749,8 +4135,18 @@ mod frame_tests {
              {count} beginbfchar\n{body}endbfchar\nendcmap\nend\nend\n"
         );
         let stream = doc.add_object(Stream::new(dictionary! {}, cmap.into_bytes()));
+        // Встроенный шрифт: коды подмножества перечисляет `/ToUnicode`, и
+        // отсутствие кода 45 означает, что глифа дефиса в шрифте нет.
+        let program = doc.add_object(Stream::new(dictionary! {}, b"subset".to_vec()));
+        let descriptor = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor",
+            "FontName" => "Helvetica",
+            "Flags" => 32,
+            "FontFile" => Object::Reference(program),
+        });
         if let Ok(Object::Dictionary(font)) = doc.get_object_mut(font_id) {
             font.set("ToUnicode", Object::Reference(stream));
+            font.set("FontDescriptor", Object::Reference(descriptor));
         }
         (doc, page, font_id)
     }
@@ -3954,7 +4350,7 @@ mod frame_tests {
             base_size: 10.0,
             base_color: Rgb::default(),
         };
-        let laid = lay_out(&styled, Rect::new(0.0, 0.0, 200.0, 100.0), 12.0, 10.0, TextAlign::Left);
+        let laid = lay_out(&styled, Rect::new(0.0, 0.0, 200.0, 100.0), 12.0, 10.0, TextAlign::Left, 0.0, None);
         let ops = frame_content(&laid, &styled, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], None);
         let tz = ops
             .iter()

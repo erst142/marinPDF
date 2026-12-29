@@ -2741,36 +2741,35 @@ fn corridor_table(
     // Ячейка, занятая несколькими строками, — одна ячейка: строки ячейки
     // склеиваются, иначе слова ячейки разойдутся по странице, а между ними
     // встанут слова соседнего столбца.
-    let count = fragments.len();
-    let merged = merge_fragments(fragments);
-    let multiline = merged.len() < count;
-    let mut cells = merged;
+    let rows_of_cells: Vec<Cell> = fragments.clone();
+    let mut cells = merge_fragments(fragments);
     // Колонка текста от ячейки таблицы отличается заполнением: у колонки
     // текста строка выключена по ширине и доходит до правого края колонки,
     // ячейка таблицы короткая, и шаг между столбцами остаётся пустым. Если
     // колонками текста стали все столбцы — это не таблица, а колонки
     // страницы: читать их надо по колонкам, а не по строкам.
     //
-    // Таблица с многострочными ячейками проверки не проходит: там столбцы
-    // заполнены по-разному, и по заполнению их не отличить от прозы.
-    if !multiline {
-        let text_columns = stripes.iter().enumerate().all(|(position, _stripe)| {
-            let widths: Vec<f32> = cells
-                .iter()
-                .filter(|cell| (cell.slot.x0 - slots[position].0).abs() <= 1.0)
-                .map(|cell| cell.rect.x1 - cell.rect.x0)
-                .collect();
-            let width = median_of(&widths);
-            let (slot_x0, slot_x1) = slots[position];
-            let pitch = match slots.get(position + 1) {
-                Some((next, _)) => next - slot_x0,
-                None => slot_x1 - slot_x0,
-            };
-            pitch > 0.0 && width / pitch >= TEXT_COLUMN_FILL
-        });
-        if text_columns {
-            return None;
-        }
+    // Заполнение меряется по строкам, а не по склеенным ячейкам: строка
+    // колонки текста выключена по ширине, даже когда ячейка собрана из
+    // нескольких строк. По склеенной ячейке две колонки прозы проходили как
+    // таблица: ячейка из двух строк выглядит широкой, и проверка её
+    // пропускала, а читался текст по ячейкам — кусками.
+    let text_columns = stripes.iter().enumerate().all(|(position, _stripe)| {
+        let widths: Vec<f32> = rows_of_cells
+            .iter()
+            .filter(|cell| (cell.slot.x0 - slots[position].0).abs() <= 1.0)
+            .map(|cell| cell.rect.x1 - cell.rect.x0)
+            .collect();
+        let width = median_of(&widths);
+        let (slot_x0, slot_x1) = slots[position];
+        let pitch = match slots.get(position + 1) {
+            Some((next, _)) => next - slot_x0,
+            None => slot_x1 - slot_x0,
+        };
+        pitch > 0.0 && width / pitch >= TEXT_COLUMN_FILL
+    });
+    if text_columns {
+        return None;
     }
     let Some(rect) = cells.iter().map(|cell| cell.rect).reduce(union) else {
         return None;
@@ -4054,6 +4053,47 @@ mod tests {
         let mut rows = Vec::new();
         for index in 0..5 {
             let y = 700.0 - index as f32 * 12.0;
+            let mut words: Vec<(&str, f32)> = Vec::new();
+            for (part, x) in [
+                ("Left column", 42.0),
+                ("line of", 89.0),
+                ("running", 136.0),
+                ("text that", 183.0),
+                ("is justified", 230.0),
+            ] {
+                words.push((part, x));
+            }
+            for (part, x) in [
+                ("Right column", 320.0),
+                ("line of", 367.0),
+                ("running", 414.0),
+                ("text here", 461.0),
+            ] {
+                words.push((part, x));
+            }
+            rows.push(row_at(y, &words));
+        }
+        assert!(
+            corridor_tables(&rows).is_empty(),
+            "две колонки текста — не таблица"
+        );
+    }
+
+    /// Две колонки текста, строки которых слиплись в ячейки, — не таблица.
+    ///
+    /// В журнальной статье между абзацами промежуток больше, чем между
+    /// строками, и строки колонки склеиваются в многострочные ячейки. Проверка
+    /// «колонка текста — не таблица» по склеенным ячейкам проходила мимо:
+    /// ячейка из двух строк выглядит широкой, и две колонки прозы читались как
+    /// таблица — кусками, а не по колонкам.
+    #[test]
+    fn two_text_columns_with_merged_cells_are_not_a_table() {
+        let mut rows = Vec::new();
+        for index in 0..6 {
+            // Между третьей и четвёртой строкой — промежуток абзаца: строки
+            // колонки склеиваются в ячейки, и проверка заполнения по ячейкам
+            // прошла бы мимо.
+            let y = 700.0 - index as f32 * 12.0 - if index > 2 { 6.0 } else { 0.0 };
             let mut words: Vec<(&str, f32)> = Vec::new();
             for (part, x) in [
                 ("Left column", 42.0),

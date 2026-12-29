@@ -2117,6 +2117,9 @@ pub struct TextFrameInfo {
     pub bbox: ViewRect,
     pub column_bounds: ColumnBounds,
     pub alignment: TextAlign,
+    /// Отступ первой строки абзаца («красная строка»), пункты: на столько
+    /// первая строка сдвинута относительно остальных строк абзаца.
+    pub indent: f32,
     /// Медианное расстояние между базовыми линиями соседних строк абзаца.
     pub line_height: f32,
     pub spans: Vec<InlineSpan>,
@@ -2137,6 +2140,12 @@ pub struct TextFrameInfo {
     pub rtl: bool,
     /// Сколько физических строк в рамке.
     pub lines: u32,
+    /// Ширина каждой строки текста рамки, пункты, в порядке текста.
+    ///
+    /// Документ набирал строки сам и ужимал их под свою колонку: по метрикам
+    /// ядра такая строка выходит шире на пару процентов. Набор берёт ширину
+    /// из документа — и строка остаётся строкой, а не переносится заново.
+    pub line_widths: Vec<f32>,
     /// Номера показов (`editor::text`), из которых рамка собрана.
     pub shows: Vec<u32>,
     /// Шрифты всех показов прочитаны — рамку можно переписать.
@@ -2244,6 +2253,8 @@ pub struct FrameDraft {
     /// Границы колонки или ячейки.
     pub column: (f32, f32),
     pub alignment: TextAlign,
+    /// Отступ первой строки абзаца («красная строка»), пункты.
+    pub indent: f32,
     pub line_height: f32,
     pub spans: Vec<InlineSpan>,
     pub text: String,
@@ -2323,15 +2334,20 @@ pub fn frame_line_height(lines: &[&FrameLine]) -> f32 {
 
 /// Продолжает ли строка тот же абзац.
 ///
-/// `block` — края уже собранной части абзаца, `column` — границы колонки или
-/// ячейки. Правила: шаг строки в пределах 0,85…1,45 интерлиньяжа, у нижней
-/// строки нет красной строки, предыдущая не кончилась раньше 82 % ширины
-/// колонки, совпадают кегль и гарнитура. Строка справа налево зеркальна.
+/// `block` — края уже собранной части абзаца. Правила: шаг строки в пределах
+/// 0,85…1,45 интерлиньяжа, у нижней строки нет красной строки, предыдущая не
+/// кончилась раньше края самого абзаца, совпадают кегль и гарнитура. Строка
+/// справа налево зеркальна.
+///
+/// Сравнивать прежнюю строку с шириной **колонки** нельзя: у абзаца с
+/// отступом — аннотация, врезка, выключка по ширине внутри колонки — строки
+/// уже колонки, и каждая строка такого абзаца выходила последней. Меря
+/// край абзаца: у выключенной по формату строки он один, а последняя строка
+/// короткая. Так же и в правиле переводчика выше.
 pub fn continues_frame(
     previous: &FrameLine,
     current: &FrameLine,
     block: (f32, f32),
-    column: (f32, f32),
     line_height: f32,
 ) -> bool {
     if previous.direction != current.direction || previous.rtl != current.rtl {
@@ -2353,14 +2369,90 @@ pub fn continues_frame(
     if shared / narrow < 0.3 {
         return false;
     }
-    let column_width = (column.1 - column.0).max(0.01);
-    let ended_early = previous.rect.width() < column_width * 0.82;
+    let size = previous.size.max(current.size);
+    let ended_early = if previous.rtl {
+        previous.rect.x0 > block.0 + size * 2.0
+    } else {
+        previous.rect.x1 < block.1 - size * 2.0
+    };
     let indented = if current.rtl {
         block.1 - current.rect.x1
     } else {
         current.rect.x0 - block.0
     };
     !ended_early && indented <= 2.0
+}
+
+/// Отступ меньше этого — не красная строка, а шум измерения, пункты.
+const INDENT_EPSILON: f32 = 1.0;
+
+/// Сдвинута ли первая строка абзаца относительно остальных — красная строка.
+///
+/// У текста слева направо первая строка сдвинута вправо, у текста справа
+/// налево — влево.
+fn shifted_first_line(lines: &[&FrameLine]) -> bool {
+    let Some(first) = lines.first() else {
+        return false;
+    };
+    let Some(rest) = lines.get(1..) else {
+        return false;
+    };
+    if first.rtl {
+        let edge = rest
+            .iter()
+            .map(|line| line.rect.x1)
+            .fold(f32::MIN, f32::max);
+        first.rect.x1 < edge - INDENT_EPSILON
+    } else {
+        let edge = rest
+            .iter()
+            .map(|line| line.rect.x0)
+            .fold(f32::MAX, f32::min);
+        first.rect.x0 > edge + INDENT_EPSILON
+    }
+}
+
+/// Отступ первой строки абзаца — «красная строка», пункты.
+///
+/// Отступ — это сдвиг первой строки относительно остальных строк абзаца:
+/// вправо у текста слева направо, влево у текста справа налево. Меряем его по
+/// остальным строкам, а не по колонке: у врезки, цитаты и ячейки таблицы все
+/// строки сдвинуты одинаково, и красной строки там нет.
+///
+/// Отступ есть только у текста, который начинается с левого края. У выключенного
+/// по центру и по правому краю сдвинутая первая строка вылезла бы за край
+/// рамки, а у текста справа налево отступ отсчитывается от правого края.
+fn frame_indent(lines: &[&FrameLine], align: TextAlign) -> f32 {
+    let Some(first) = lines.first() else {
+        return 0.0;
+    };
+    let Some(rest) = lines.get(1..) else {
+        return 0.0;
+    };
+    let indent = if first.rtl {
+        if align == TextAlign::Center {
+            return 0.0;
+        }
+        let edge = rest
+            .iter()
+            .map(|line| line.rect.x1)
+            .fold(f32::MIN, f32::max);
+        edge - first.rect.x1
+    } else {
+        if align != TextAlign::Left && align != TextAlign::Justify {
+            return 0.0;
+        }
+        let edge = rest
+            .iter()
+            .map(|line| line.rect.x0)
+            .fold(f32::MAX, f32::min);
+        first.rect.x0 - edge
+    };
+    if indent < INDENT_EPSILON {
+        0.0
+    } else {
+        indent
+    }
 }
 
 /// Выравнивание абзаца по геометрии его строк.
@@ -2370,6 +2462,10 @@ pub fn continues_frame(
 /// * по центру — центры всех строк совпадают в пределах 2 pt, а края разные;
 /// * по правому краю — правые края совпадают в пределах 1,5 pt, левые разные;
 /// * иначе — по левому.
+///
+/// Красная строка — сдвинутая первая строка — в расчёт левого края не входит:
+/// иначе выключенный по формату абзац с отступом читался бы как выключенный
+/// по левому краю, и правка ломала бы его выключку.
 pub fn detect_frame_align(lines: &[&FrameLine]) -> TextAlign {
     if lines.len() < 2 {
         return TextAlign::Left;
@@ -2383,19 +2479,55 @@ pub fn detect_frame_align(lines: &[&FrameLine]) -> TextAlign {
     let lefts: Vec<f32> = lines.iter().map(|line| line.rect.x0).collect();
     let rights: Vec<f32> = lines.iter().map(|line| line.rect.x1).collect();
     let centers: Vec<f32> = lines.iter().map(|line| (line.rect.x0 + line.rect.x1) / 2.0).collect();
+    // Сдвинутая первая строка — красная строка: её левый край в расчёт не берём.
+    let body_lefts: Vec<f32> = if lines.len() >= 2 && !lines[0].rtl && shifted_first_line(lines) {
+        lefts[1..].to_vec()
+    } else {
+        lefts.clone()
+    };
 
-    if lines.len() >= 3 && spread(&lefts) <= 1.5 && spread(&rights[..rights.len() - 1]) <= 1.5 {
+    // Правый край у выключки по формату один. Но край строки взят по
+    // чернилам, а последний знак у строк разный: у «s» он уже, у запятой
+    // шире. Разброс в пару пунктов есть даже у выключенного абзаца — по нему
+    // выключку и надо узнавать, а не отвергать.
+    let body_flush = frame_flush(&rights[..rights.len() - 1]);
+    if lines.len() >= 3 && spread(&body_lefts) <= FRAME_LEFT_TOLERANCE && body_flush {
         return TextAlign::Justify;
     }
     let centered = centers.iter().all(|center| (center - centers[0]).abs() <= 2.0);
-    let edges_differ = spread(&lefts) > 1.5 || spread(&rights) > 1.5;
+    let edges_differ =
+        spread(&lefts) > FRAME_LEFT_TOLERANCE || spread(&rights) > FRAME_EDGE_TOLERANCE;
     if centered && edges_differ {
         return TextAlign::Center;
     }
-    if spread(&rights) <= 1.5 && spread(&lefts) > 1.5 {
+    // Правый край ровный, а левый разный — выключка вправо. Но левый край
+    // смотрим без красной строки: у абзаца с отступом она раздвигает строки
+    // сама по себе, и абзац читался бы выключенным вправо.
+    if frame_flush(&rights) && spread(&body_lefts) > FRAME_LEFT_TOLERANCE {
         return TextAlign::Right;
     }
     TextAlign::Left
+}
+
+/// Допуск левого края строки, пункты: он у всех строк один.
+const FRAME_LEFT_TOLERANCE: f32 = 1.5;
+
+/// Допуск правого края строки, пункты.
+///
+/// Край строки — по чернилам, и последний знак у строк разный: у «s» он уже,
+/// у запятой шире. Полтора пункта не хватало: выключенный по формату абзац
+/// читался как выключенный по левому краю, и правка ломала его выключку.
+const FRAME_EDGE_TOLERANCE: f32 = 3.0;
+
+/// Ровный ли край строк: все значения в пределах допуска от середины.
+fn frame_flush(values: &[f32]) -> bool {
+    if values.is_empty() {
+        return false;
+    }
+    let middle = median_of(values);
+    values
+        .iter()
+        .all(|value| (value - middle).abs() <= FRAME_EDGE_TOLERANCE)
 }
 
 
@@ -2550,13 +2682,16 @@ fn draft_of(
         }
     }
     let first = members.first()?;
+    let alignment = detect_frame_align(&members);
+    let indent = frame_indent(&members, alignment);
     Some(FrameDraft {
         kind,
         region,
         lines: group.to_vec(),
         rect,
         column,
-        alignment: detect_frame_align(&members),
+        alignment,
+        indent,
         line_height: frame_line_height(&members),
         spans,
         text,
@@ -2678,7 +2813,6 @@ fn group_frames(
     let mut groups: Vec<(Option<usize>, usize, Option<usize>, Vec<usize>)> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         let (region, column) = container_of(line, columns, regions);
-        let bounds = bounds_of(region, column, columns, regions);
         // Ячейка таблицы: все её строки — один редактируемый блок.
         if region.is_some_and(|r| regions[r].kind == FrameKind::TableCell) {
             match groups.iter_mut().find(|(known, _, _, _)| *known == region) {
@@ -2709,7 +2843,7 @@ fn group_frames(
                 let line_height = frame_line_height(&members);
                 match area {
                     Some(_) => continues_area(previous, line, line_height),
-                    None => continues_frame(previous, line, block, bounds, line_height),
+                    None => continues_frame(previous, line, block, line_height),
                 }
             });
         match host {
@@ -3806,6 +3940,53 @@ mod tests {
             frame_line("б", 50.0, 200.0, 688.0, 10.0),
         ];
         assert_eq!(detect_frame_align(&refs(&left)), TextAlign::Left);
+    }
+
+    /// Отступ первой строки абзаца — «красная строка».
+    ///
+    /// Сдвинутая первая строка не должна ломать выключку по формату: иначе
+    /// абзац с отступом читался бы как выключенный по левому краю, и правка
+    /// переставила бы его строки.
+    #[test]
+    fn an_indented_paragraph_keeps_its_justification_and_its_indent() {
+        fn refs(lines: &[FrameLine]) -> Vec<&FrameLine> {
+            lines.iter().collect()
+        }
+        let lines = [
+            frame_line("а", 90.0, 300.0, 700.0, 10.0),
+            frame_line("б", 50.0, 300.0, 688.0, 10.0),
+            frame_line("в", 50.0, 120.0, 676.0, 10.0),
+        ];
+        assert_eq!(detect_frame_align(&refs(&lines)), TextAlign::Justify);
+        assert!((frame_indent(&refs(&lines), TextAlign::Justify) - 40.0).abs() < 1e-4);
+        // Отступ хранится в рамке: перенабор читает его оттуда.
+        let frames = build_frames(&lines, &[(50.0, 300.0)], &[]);
+        assert_eq!(frames.len(), 1);
+        assert!((frames[0].indent - 40.0).abs() < 1e-4);
+
+        // Абзац без отступа отступа не имеет, а выключенный по центру — тем
+        // более: там первая строка сдвинута сама по себе.
+        let plain = [
+            frame_line("а", 50.0, 300.0, 700.0, 10.0),
+            frame_line("б", 50.0, 300.0, 688.0, 10.0),
+            frame_line("в", 50.0, 120.0, 676.0, 10.0),
+        ];
+        assert_eq!(frame_indent(&refs(&plain), TextAlign::Justify), 0.0);
+        let centred = [
+            frame_line("а", 90.0, 260.0, 700.0, 10.0),
+            frame_line("б", 50.0, 300.0, 688.0, 10.0),
+            frame_line("в", 70.0, 280.0, 676.0, 10.0),
+        ];
+        assert_eq!(frame_indent(&refs(&centred), TextAlign::Center), 0.0);
+
+        // Короткий абзац из двух строк с отступом — не выключка вправо: строки
+        // раздвинула красная строка, а не выравнивание.
+        let short = [
+            frame_line("а", 90.0, 300.0, 700.0, 10.0),
+            frame_line("б", 50.0, 300.0, 688.0, 10.0),
+        ];
+        assert_eq!(detect_frame_align(&refs(&short)), TextAlign::Left);
+        assert!((frame_indent(&refs(&short), TextAlign::Left) - 40.0).abs() < 1e-4);
     }
 
     #[test]

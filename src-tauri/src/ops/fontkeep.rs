@@ -8,7 +8,7 @@
 //! ## Уровень А — тот же шрифт страницы
 //!
 //! [`OriginalFont`] строит обратную карту кодирования словаря шрифта
-//! (`/ToUnicode`, а у простого шрифта без него — `/Encoding` + `/Differences`) и
+//! (`/Encoding` + `/Differences`, а у Type0 — `/ToUnicode`) и
 //! ширины по кодам (`/W` у CID, `/Widths` у простого). Если **все** символы
 //! нового текста в карте есть, текст кодируется исходными кодами и пишется
 //! именем исходного ресурса (`/F1 12 Tf`) с исходными `Tz`, `Tc` и `Tw`.
@@ -26,13 +26,13 @@
 //! исходной коэффициентом [`calibrate_horizontal`]: `Tz` умножается на отношение
 //! ширин эталонного слова и зажимается в 82…120 %.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use lopdf::{Dictionary, Document, Encoding, Object, ObjectId, StringFormat};
+use lopdf::{Dictionary, Document, Object, ObjectId, StringFormat};
 
 use crate::editor::text::{FontInfo, Notdef};
 use crate::textfont::TextFont;
@@ -81,7 +81,7 @@ impl OriginalFont {
         // шрифта второй раз незачем.
         // Коды без глифа шрифт уже знает: `FontInfo` собрал их по таблице
         // «`CID` → `GID`».
-        let to_code = reverse_map(doc, dict, info.code_len, info.encoding(), &info.notdef)?;
+        let to_code = reverse_map(doc, dict, &info)?;
         Some(OriginalFont {
             base_font: info.base_font.clone(),
             code_len: info.code_len,
@@ -167,43 +167,95 @@ impl OriginalFont {
 
 /// Обратная карта кодирования: символ → код.
 ///
-/// Сначала `/ToUnicode` — он есть и у Type0, и у простых шрифтов с нестандартной
-/// кодировкой. У простого шрифта без него — `/Encoding` + `/Differences`:
-/// `lopdf` сам переводит имена глифов в Unicode, поэтому достаточно пройти по
-/// всем 256 кодам.
+/// Код выбирает кодировка шрифта (`/Encoding` + `/Differences`): по ней решается,
+/// какой глиф нарисует код, — значит, и писать текст надо её кодами. `/ToUnicode`
+/// отвечает за чтение, и в нём код иногда указывает на другой знак: у TeX-шрифтов
+/// `/ToUnicode` отдаёт «-» и для кода `0xAD` — кода переноса в шрифте, — а
+/// нарисуется там вовсе не дефис. Поэтому `/ToUnicode` дополняет кодировку, а не
+/// отменяет её: его код берётся там, где кодировка знака не даёт.
+///
+/// `/ToUnicode` дополняет кодировку: в нём есть знаки, которых в кодировке нет,
+/// и лигатуры («fi» на один код).
 
 fn reverse_map(
     doc: &Document,
     font: &Dictionary,
-    code_len: usize,
-    encoding: Option<&Encoding<'_>>,
-    notdef: &Notdef,
+    info: &FontInfo<'_>,
 ) -> Option<HashMap<char, u32>> {
-    // Коды, за которыми нет глифа, в карту не идут: показать их нельзя.
-    if let Some(map) = to_unicode_map(doc, font, code_len, notdef) {
-        if !map.is_empty() {
-            return Some(map);
-        }
-    }
-    if code_len != 1 {
-        return None;
-    }
+    // Знак каждого кода по кодировке: она отвечает за нарисованное.
+    let mut by_code: BTreeMap<u32, char> = BTreeMap::new();
     // Кодировку шрифта уже собрал `FontInfo`: собирать её заново — значит
     // разобрать словарь шрифта второй раз.
-    let encoding = encoding?;
-    let mut map: HashMap<char, u32> = HashMap::new();
-    for code in 0u32..=255 {
-        let Ok(text) = encoding.bytes_to_string(&[code as u8]) else { continue };
-        let mut chars = text.chars();
-        // Лигатура («fi» на один код) обратно не переводится: такой код в карту
-        // не попадает, и текст с ним уйдёт своим шрифтом.
-        if let (Some(ch), None) = (chars.next(), chars.next()) {
-            if ch != '\u{FFFD}' && !text.is_empty() {
-                map.entry(ch).or_insert(code);
+    if info.code_len == 1 {
+        if let Some(encoding) = info.encoding() {
+            for code in 0u32..=255 {
+                let Ok(text) = encoding.bytes_to_string(&[code as u8]) else { continue };
+                let mut chars = text.chars();
+                if let (Some(ch), None) = (chars.next(), chars.next()) {
+                    if ch != '\u{FFFD}' && !text.is_empty() {
+                        by_code.entry(code).or_insert(ch);
+                    }
+                }
             }
         }
     }
+    // `/ToUnicode` — коды подмножества: у встроенного шрифта других кодов нет.
+    let unicode = to_unicode_map(doc, font, info.code_len, &info.notdef);
+    if let Some(map) = &unicode {
+        // У встроенного шрифта `/ToUnicode` перечисляет коды подмножества:
+        // кода, которого в нём нет, в шрифте нет — и писать его нельзя. У
+        // обычного шрифта `/ToUnicode` бывает неполным (перечислены только
+        // нестандартные коды), и тогда он ничего не говорит о том, какие коды
+        // в шрифте есть: кодировка отвечает за это целиком.
+        if info.is_embedded() {
+            let listed: HashSet<u32> = map.values().copied().collect();
+            by_code.retain(|code, _| listed.contains(code));
+        }
+    }
+    // Знаку — код: сперва из кодировки, потом из `/ToUnicode`.
+    //
+    // Кодировка впереди: она отвечает за нарисованное, и знак, который она
+    // называет, пишется её кодом. `/ToUnicode` отвечает за прочитанное, и его
+    // код берётся только там, где кодировка знака не даёт: у TeX-шрифтов
+    // `/ToUnicode` отдаёт «-» и для кода переноса в шрифте, — а нарисуется там
+    // вовсе не дефис, и код этот документ уже использовал.
+    //
+    // Из двух кодов знака выбирается тот, что меньше: у одного знака в шрифте
+    // может быть несколько кодов. Код без глифа пропускается: у подмножества не
+    // все коды кодировки в наличии, а написать знак кодом, у которого глифа нет,
+    // — значит нарисовать пустое место.
+    let mut map: HashMap<char, u32> = HashMap::new();
+    for (code, ch) in by_code {
+        if !has_glyph(info, code) {
+            continue;
+        }
+        map.entry(ch).or_insert(code);
+    }
+    if let Some(uni) = unicode {
+        for (ch, code) in uni {
+            if !has_glyph(info, code) {
+                continue;
+            }
+            map.entry(ch).or_insert(code);
+        }
+    }
     (!map.is_empty()).then_some(map)
+}
+
+/// Есть ли в шрифте глиф под кодом.
+///
+/// У простого шрифта глифы — это коды, у которых есть ширина: у подмножества
+/// их немного, а кодировка простого шрифта (WinAnsi) покрывает все 256 кодов.
+/// У составного шрифта код — это `CID`, и какой это глиф, говорит таблица
+/// «`CID` → `GID»`: коды без глифа шрифт знает сам.
+fn has_glyph(info: &FontInfo<'_>, code: u32) -> bool {
+    if info.notdef.contains(code) {
+        return false;
+    }
+    if info.is_embedded() && info.code_len == 1 && !info.widths().contains_key(&code) {
+        return false;
+    }
+    true
 }
 
 /// Разбор `/ToUnicode`: секции `bfchar` и `bfrange`.
@@ -300,6 +352,39 @@ fn hex_char(hex: &str) -> Option<char> {
     chars.next().is_none().then_some(first)
 }
 
+/// Знак строки назначения (UTF-16BE): один знак — как есть, несколько — лигатура.
+///
+/// Лигатура («fi» на один код) в тексте лежит одним знаком «ﬁ». Записать его
+/// кодом шрифта можно, иначе текст с лигатурой ушёл бы в системный шрифт.
+fn hex_target(hex: &str) -> Option<char> {
+    let clean: String = hex.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if clean.is_empty() || clean.len() % 4 != 0 {
+        return None;
+    }
+    let units: Vec<u16> = (0..clean.len() / 4)
+        .map(|index| u16::from_str_radix(&clean[index * 4..index * 4 + 4], 16))
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let chars: Vec<char> = char::decode_utf16(units).map(|r| r.ok()).collect::<Option<Vec<_>>>()?;
+    match chars.len() {
+        1 => Some(chars[0]),
+        _ => ligature_of(&chars),
+    }
+}
+
+/// Предсобранный знак лигатуры: «fi» → «ﬁ».
+fn ligature_of(chars: &[char]) -> Option<char> {
+    let text: String = chars.iter().collect();
+    Some(match text.as_str() {
+        "ff" => '\u{FB00}',
+        "fi" => '\u{FB01}',
+        "fl" => '\u{FB02}',
+        "ffi" => '\u{FB03}',
+        "ffl" => '\u{FB04}',
+        _ => return None,
+    })
+}
+
 /// Разбор потока `/ToUnicode` в карту «символ → код».
 ///
 /// Коды из `notdef` пропускаются: за ними нет глифа, и показать их — значит
@@ -312,7 +397,7 @@ fn parse_cmap(data: &[u8], code_len: usize, notdef: &Notdef) -> HashMap<char, u3
         let found = items(section);
         for pair in found.chunks(2) {
             let [Item::Hex(source), Item::Hex(target)] = pair else { continue };
-            let (Some(code), Some(ch)) = (hex_code(source, code_len), hex_char(target)) else { continue };
+            let (Some(code), Some(ch)) = (hex_code(source, code_len), hex_target(target)) else { continue };
             if notdef.contains(code) {
                 continue;
             }
@@ -840,10 +925,16 @@ mod tests {
         assert!(map.get(&'E').is_none(), "код за пределами диапазона не выдумывается");
     }
 
+    /// Лигатура не разворачивается в буквы: у «f» и «i» остались бы коды
+    /// лигатуры, и текст поехал бы. Вместо них — готовый знак «ﬁ», у него
+    /// свой код.
     #[test]
     fn a_ligature_is_not_reversed() {
         let cmap = b"1 beginbfchar <0005> <00660069> endbfchar";
-        assert!(parse_cmap(cmap, 2, &Notdef::default()).is_empty());
+        let map = parse_cmap(cmap, 2, &Notdef::default());
+        assert!(map.get(&'f').is_none(), "буква «f» получила код лигатуры");
+        assert!(map.get(&'i').is_none(), "буква «i» получила код лигатуры");
+        assert_eq!(map.get(&'\u{FB01}'), Some(&0x0005));
     }
 
     #[test]

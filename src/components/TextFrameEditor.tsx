@@ -62,6 +62,21 @@ const MIN_WIDTH = 24;
 const MIN_HEIGHT = 6;
 /** Допуск сравнения ширин, пункты. */
 const EPS = 0.01;
+/**
+ * На сколько пробел растёт и ужимается при выключке по формату.
+ *
+ * Те же границы, что и в ядре (`src-tauri/src/ops/typeset.rs`): предпросмотр
+ * и готовый PDF должны совпадать.
+ */
+const SPACE_STRETCH = 1;
+const SPACE_SHRINK = 0.4;
+/**
+ * Доля ширины рамки, ниже которой строка исходной вёрстки не растягивается.
+ *
+ * Строка выключенного абзаца заполняет колонку; строка, поставленная
+ * человеком, обычно короче.
+ */
+const FULL_LINE = 0.8;
 
 /** Ручки: где на рамке, в долях полусторон, −1…1 по каждой оси. */
 const GRIPS = [
@@ -370,13 +385,18 @@ function extendsPrevious(ch: string): boolean {
  * пробела или рядом с иероглифом. Здесь то же самое без таблицы: после
  * пробелов и между иероглифами, но не перед знаком, который строку не
  * начинает, и не после открывающей скобки.
+ *
+ * Точка переноса — начало следующего куска: после пробела это знак за
+ * пробелом, а не сам пробел. Иначе кусок забирал бы первую букву следующего
+ * слова, и слово рвалось бы между строками.
  */
 function breakPoints(text: string): number[] {
   const chars: { ch: string; at: number }[] = [];
   for (let i = 0; i < text.length; ) {
     const code = text.codePointAt(i) ?? 0;
     const size = code > 0xffff ? 2 : 1;
-    chars.push({ ch: String.fromCodePoint(code), at: i + size });
+    // `at` — начало знака: с этой позиции начинается следующий кусок.
+    chars.push({ ch: String.fromCodePoint(code), at: i });
     i += size;
   }
   const points: number[] = [];
@@ -505,32 +525,197 @@ function splitOverlong(piece: Piece, text: string, width: number, measure: Measu
   return out;
 }
 
-/** Жадный набор кусков по строкам: следующий идёт в строку, пока влезает. */
-function fill(pieces: Piece[], spans: InlineSpan[], measure: Measure, width: number): Piece[][] {
+/**
+ * Строки рамки в том виде, в каком их набрал документ.
+ *
+ * Документ ужимал строки под свою колонку, и по метрикам браузера такая
+ * строка выходит шире на пару процентов. Набор берёт ширину из документа:
+ * строка остаётся строкой, а её пробелы встают так, как стояли в документе.
+ */
+interface OriginalLines {
+  /** Текст рамки: его строки разделены переводом строки. */
+  text: string;
+  /** Ширина каждой строки текста, в том же порядке. */
+  widths: number[];
+  /** С какой строки искать следующую: строки идут по порядку. */
+  taken: number;
+}
+
+/** Текст строки по её кускам: слово, пробелы за ним, слово, пробелы… */
+function groupText(group: Piece[], spans: InlineSpan[]): string {
+  let out = '';
+  for (const piece of group) {
+    const text = spans[piece.span].text;
+    out += text.slice(piece.start, piece.end);
+    if (piece.gapEnd > piece.end) out += text.slice(piece.end, piece.gapEnd);
+  }
+  return out;
+}
+
+/**
+ * Ширина строки документа с таким текстом.
+ *
+ * `null` — такой строки в документе нет: человек её переписал, и набор
+ * ведёт её по-своему.
+ */
+function widthOf(original: OriginalLines, line: string): number | null {
+  const lines = original.text.split('\n');
+  for (let index = original.taken; index < lines.length; index++) {
+    if (lines[index].replace(/\r+$/, '') === line) {
+      original.taken = index + 1;
+      const width = original.widths[index];
+      return width === undefined ? null : width;
+    }
+  }
+  return null;
+}
+
+/**
+ * Пробелы строки так, чтобы строка стала шириной `target`.
+ *
+ * Пробелы в строке документа ужаты под его колонку; набор ужимает их так
+ * же — и строка встаёт на те же места, что и в документе.
+ */
+function setGaps(group: Piece[], target: number): void {
+  const gaps = Math.max(0, group.length - 1);
+  if (!gaps) return;
+  const words = group.reduce((sum, piece) => sum + piece.width, 0);
+  const gap = Math.max(0, (target - words) / gaps);
+  for (let index = 0; index < gaps; index++) group[index].gap = gap;
+}
+
+/**
+ * Набор кусков по строкам.
+ *
+ * Строка исходной вёрстки — не перенос набора, а строка документа: её ширину
+ * задал сам документ, и набор не вправе её переставлять. Такая строка
+ * остаётся строкой: берёт свою ширину из документа и ужимает пробелы так же,
+ * как это сделал документ. Не помещается — набирается заново, по словам, как
+ * любой набор.
+ *
+ * `original` — строки рамки в том виде, в каком их набрал документ. Без них
+ * набор меряет строку своими метриками, и строка документа — шире их на пару
+ * процентов — переносится заново, а абзац вырастает на строку.
+ *
+ * `firstWidth` — ширина первой строки: у неё отступ первой строки, и места
+ * под текст остаётся меньше, чем под остальные строки.
+ */
+function fill(
+  pieces: Piece[],
+  spans: InlineSpan[],
+  measure: Measure,
+  width: number,
+  firstWidth: number,
+  original: OriginalLines | null,
+): Piece[][] {
   const lines: Piece[][] = [];
+  // Строка исходной вёрстки — куски, кончающиеся переводом строки.
+  let group: Piece[] = [];
+  for (const piece of pieces) {
+    group.push(piece);
+    if (!piece.brk) continue;
+    // Первая строка абзаца уже остальных: у неё отступ первой строки.
+    const limit = lines.length === 0 ? firstWidth : width;
+    // Строка документа: её ширина известна, и набор не переносит её заново —
+    // пробелы встают так, как стояли в документе.
+    if (original) {
+      const target = widthOf(original, groupText(group, spans));
+      if (target !== null && target <= limit + EPS) {
+        setGaps(group, target);
+        const [natural] = lineMeasure(group);
+        if (natural <= limit + EPS) {
+          lines.push(group);
+          group = [];
+          continue;
+        }
+      }
+    }
+    const [natural, shrink] = lineMeasure(group);
+    if (natural <= limit + shrink + EPS) {
+      lines.push(group);
+      group = [];
+      continue;
+    }
+    // Строка не помещается даже с ужимом пробелов: набираем её заново.
+    wrapGroup(group, spans, measure, width, firstWidth, lines);
+    group = [];
+  }
+  // Хвост без перевода строки — обычный набор: его слова переносятся.
+  if (group.length) wrapGroup(group, spans, measure, width, firstWidth, lines);
+  return lines;
+}
+
+/**
+ * Ширина строки и на сколько её можно ужать пробелами.
+ *
+ * Промежуток ужимается только после настоящего слова: ведущий отступ
+ * абзаца ужимать незачем.
+ */
+function lineMeasure(line: Piece[]): [number, number] {
+  let width = 0;
+  let shrink = 0;
+  line.forEach((piece, at) => {
+    width += piece.width;
+    if (at === 0) return;
+    const previous = line[at - 1];
+    width += previous.gap;
+    if (previous.gap > 0 && previous.end > previous.start) shrink += previous.gap * SPACE_SHRINK;
+  });
+  return [width, shrink];
+}
+
+/**
+ * Жадный перенос кусков по строкам: следующий идёт в строку, пока влезает;
+ * не влез — уходит на новую строку или режется по знакам.
+ */
+function wrapGroup(
+  group: Piece[],
+  spans: InlineSpan[],
+  measure: Measure,
+  width: number,
+  firstWidth: number,
+  lines: Piece[][],
+): void {
   let current: Piece[] = [];
   let filled = 0;
-  for (const piece of pieces) {
-    const gap = current.length ? current[current.length - 1].gap : 0;
-    if (filled + gap + piece.width <= width + EPS) {
-      filled += gap + piece.width;
+  // На сколько строка может ужаться промежутками: строка, которая чуть шире
+  // рамки, иначе распалась бы на две, и абзац вырос бы высоты.
+  let shrinkable = 0;
+  for (const piece of group) {
+    // Первая строка абзаца уже остальных: у неё отступ первой строки.
+    const limit = lines.length === 0 ? firstWidth : width;
+    const previous = current.length ? current[current.length - 1] : null;
+    const gap = previous ? previous.gap : 0;
+    // Промежуток ужимается только после настоящего слова.
+    const gapShrink = previous && previous.end > previous.start ? previous.gap * SPACE_SHRINK : 0;
+    const natural = filled + gap + piece.width;
+    // Строка исходной вёрстки шире рамки на пару пунктов: её пробелы ужимаются,
+    // и строка остаётся на месте. Строку, которую переносили мы, ужимать нельзя.
+    const fits =
+      natural <= limit + EPS || (piece.brk && natural <= limit + shrinkable + gapShrink + EPS);
+    if (fits) {
+      filled = natural;
+      shrinkable += gapShrink;
       current.push(piece);
       if (piece.brk) {
         lines.push(current);
         current = [];
         filled = 0;
+        shrinkable = 0;
       }
       continue;
     }
     if (current.length) {
       lines.push(current);
       current = [];
+      filled = 0;
+      shrinkable = 0;
     }
-    if (piece.width <= width + EPS) {
+    if (piece.width <= limit + EPS) {
       filled = piece.width;
       current.push(piece);
     } else {
-      const chunks = splitOverlong(piece, spans[piece.span].text, width, measure);
+      const chunks = splitOverlong(piece, spans[piece.span].text, limit, measure);
       chunks.forEach((chunk, at) => {
         if (at < chunks.length - 1) lines.push([chunk]);
         else {
@@ -543,13 +728,17 @@ function fill(pieces: Piece[], spans: InlineSpan[], measure: Measure, width: num
       lines.push(current);
       current = [];
       filled = 0;
+      shrinkable = 0;
     }
   }
   if (current.length) lines.push(current);
-  return lines;
 }
-
-/** Верстает текст рамки в ширину `width`: строки и места кусков. */
+/**
+ * Верстает текст рамки в ширину `width`: строки и места кусков.
+ *
+ * `indent` — отступ первой строки, «красная строка»: первая строка абзаца
+ * начинается на него правее остальных, и места под текст у неё меньше.
+ */
 function layOut(
   spans: InlineSpan[],
   offsets: number[],
@@ -557,12 +746,20 @@ function layOut(
   align: TextAlign,
   rtl: boolean,
   measure: Measure,
+  indent = 0,
+  original: OriginalLines | null = null,
 ): LaidLine[] {
-  const rows = fill(piecesOf(spans, measure), spans, measure, width);
+  const firstWidth = Math.max(0, width - Math.max(0, Math.min(indent, width)));
+  const rows = fill(piecesOf(spans, measure), spans, measure, width, firstWidth, original);
   const count = rows.length;
   return rows.map((row, index) => {
-    const endsParagraph = index + 1 === count || row[row.length - 1].brk;
+    // Отступ есть только у первой строки абзаца.
+    const shift = index === 0 ? Math.max(0, Math.min(indent, width)) : 0;
+    const avail = width - shift;
+    // Последняя строка абзаца в выключку не идёт: она короткая.
+    const lastLine = index + 1 === count;
     let natural = 0;
+    let gapTotal = 0;
     let stretchable = 0;
     row.forEach((piece, at) => {
       natural += piece.width;
@@ -571,20 +768,42 @@ function layOut(
       natural += previous.gap;
       // Растяжимый промежуток — только после настоящего слова: ведущий
       // отступ абзаца растягивать незачем.
-      if (previous.gap > 0 && previous.end > previous.start) stretchable++;
+      if (previous.gap > 0 && previous.end > previous.start) {
+        stretchable++;
+        gapTotal += previous.gap;
+      }
     });
-    const justify = align === 'justify' && !endsParagraph && stretchable > 0 && !rtl;
-    const extra = justify ? Math.max(0, width - natural) / stretchable : 0;
+    // Строка, кончающаяся переносом, — строка исходной вёрстки: её ширину
+    // задал документ. Короткую такую строку растягивать нельзя: перенос
+    // поставил человек, и слова разъехались бы.
+    const hard = row[row.length - 1].brk;
+    const full = natural >= avail * FULL_LINE;
+    const justify =
+      align === 'justify' && !lastLine && stretchable > 0 && !rtl && (!hard || full);
+    // Не хватает места — пробелы ужимаются: строка исходной вёрстки шире рамки
+    // на пару пунктов, и без ужима она распалась бы на две.
+    const deficit = natural - avail;
+    const stretch = justify && deficit < 0 ? Math.min(-deficit / gapTotal, SPACE_STRETCH) : 0;
+    const shrink =
+      deficit > 0 && hard && stretchable > 0 && !rtl
+        ? Math.min(deficit / gapTotal, SPACE_SHRINK)
+        : 0;
+    const placed = natural + gapTotal * (stretch - shrink);
     const effective = rtl && (align === 'left' || align === 'justify') ? 'right' : align;
     const start =
-      effective === 'center' ? Math.max(0, width - natural) / 2 : effective === 'right' ? width - natural : 0;
+      effective === 'center'
+        ? shift + Math.max(0, avail - placed) / 2
+        : effective === 'right'
+          ? width - placed
+          : shift;
     const pieces: LaidPiece[] = [];
     let x = start;
     row.forEach((piece, at) => {
       if (at > 0) {
         const previous = row[at - 1];
-        const stretched = justify && previous.gap > 0 && previous.end > previous.start;
-        x += previous.gap + (stretched ? extra : 0);
+        // Промежуток тянется или ужимается вместе со строкой.
+        const elastic = previous.gap > 0 && previous.end > previous.start;
+        x += elastic ? previous.gap * (1 + stretch - shrink) : previous.gap;
       }
       pieces.push({
         span: piece.span,
@@ -597,8 +816,9 @@ function layOut(
       x += piece.width;
     });
     if (rtl) {
-      // Строка справа налево: первый кусок стоит у правого края.
-      const right = effective === 'center' ? (width + natural) / 2 : width;
+      // Строка справа налево: первый кусок стоит у правого края. Отступ первой
+      // строки отсчитывается от правого края же.
+      const right = effective === 'center' ? (avail + placed) / 2 : width - shift;
       let cursor = right;
       pieces.forEach((piece, at) => {
         if (at > 0) cursor -= row[at - 1].gap;
@@ -644,7 +864,7 @@ function sameSpans(a: InlineSpan[], b: InlineSpan[]): boolean {
 function untouchedFrame(
   spans: InlineSpan[],
   pristine: InlineSpan[],
-  now: { rect: ViewRect; align: TextAlign; step: number; baseline0: number },
+  now: { rect: ViewRect; align: TextAlign; step: number; baseline0: number; commitHeight: number },
   frame: TextFrameInfo,
 ): boolean {
   if (!sameSpans(spans, pristine)) return false;
@@ -655,7 +875,9 @@ function untouchedFrame(
   if (Math.abs(now.rect.left - box.left) > 0.05) return false;
   if (Math.abs(now.rect.top - box.top) > 0.05) return false;
   if (Math.abs(now.rect.width - box.width) > 0.05) return false;
-  if (Math.abs(now.rect.height - box.height) > 0.05) return false;
+  // Высота рамки — та, что уйдёт в файл: у готового абзаца она по
+  // чернилам, а у набора по метрикам шрифта, и эти меры не сравнить напрямую.
+  if (Math.abs(now.commitHeight - box.height) > 0.05) return false;
   return true;
 }
 
@@ -778,27 +1000,51 @@ export function TextFrameEditor({
   // Всё, что связано с текстом, считается в системе текста: у повёрнутой
   // строки длина — это высота рамки, а высота строки — её ширина.
   const innerWidth = turned ? rect.height : rect.width;
+  // Отступ первой строки («красная строка») — свойство абзаца: он остаётся и
+  // после правки, иначе первая строка встала бы вровень с остальными.
+  const indent = frame?.indent ?? 0;
   const lines = useMemo(
     () =>
-      layOut(spans, offsets, innerWidth, align, rtl, (index, piece) => measure(fontOf(spans[index], installed), piece)),
-    [spans, offsets, innerWidth, align, rtl, installed],
+      layOut(
+        spans,
+        offsets,
+        innerWidth,
+        align,
+        rtl,
+        (index, piece) => measure(fontOf(spans[index], installed), piece),
+        indent,
+        // Строки рамки в том виде, в каком их набрал документ: их ширина
+        // нужна набору, чтобы он не переносил строку заново.
+        frame && frame.lineWidths?.length
+          ? { text: frame.text, widths: frame.lineWidths, taken: 0 }
+          : null,
+      ),
+    [spans, offsets, innerWidth, align, rtl, installed, indent, frame],
   );
   const metrics = fontBox(fontOf(base, installed), baseSize);
   const baseline0 = firstBaseline ?? Math.max(0.1, (step - (metrics.ascent + metrics.descent)) / 2 + metrics.ascent);
   // Верх первой строки: содержимое шрифта стоит посередине полосы строки.
   const top0 = baseline0 - (step - (metrics.ascent + metrics.descent)) / 2 - metrics.ascent;
-  const textHeight = lines.length ? baseline0 + (lines.length - 1) * step + metrics.descent : 0;
+  // Высота текста — по базовым линиям; полоса строки добавляет спуск шрифта.
+  const baselineSpan = lines.length ? baseline0 + (lines.length - 1) * step : 0;
+  const textHeight = baselineSpan ? baselineSpan + metrics.descent : 0;
   // В авто-режиме рамка растёт под текст: её высота — высота самого текста.
   // Считать её «строки × интерлиньяж» нельзя: интерлиньяж и сумма ascent+descent
   // шрифта редко совпадают, и рамка считалась переполненной сама, без правки.
   const innerHeight = autoHeight ? Math.max(floor, textHeight) : turned ? rect.width : rect.height;
   const outerWidth = turned ? innerHeight : rect.width;
   const outerHeight = turned ? innerWidth : innerHeight;
-  const overflow = textHeight > innerHeight + EPS;
-  // В файл уходит тесная высота: по ней ядро считает, на сколько сдвинуть блоки
-  // ниже. Рамка на экране на полстроки выше — иначе последняя строка упиралась
-  // бы в край, — но сдвиг от этого зазора зависеть не должен.
-  const commitHeight = autoHeight ? Math.max(textHeight, 0.01) : rect.height;
+  // Переполнение — по базовым линиям: высота рамки у готового абзаца — по
+  // чернилам, и текст на спуск шрифта в неё не влезает.
+  const overflow = baselineSpan > innerHeight + EPS;
+  // В файл уходит высота рамки: по ней ядро считает, на сколько сдвинуть блоки
+  // ниже. У готового абзаца она остаётся прежней и растёт ровно на строки, что
+  // добавились, — иначе блоки ниже сдвинулись бы на пустое место.
+  const commitHeight = autoHeight
+    ? frame
+      ? Math.max(frame.bbox.height + (lines.length - frame.lines) * step, 0.01)
+      : Math.max(textHeight, 0.01)
+    : rect.height;
 
   // Обработчики на документе ставятся один раз, а читают самое свежее.
   const spansRef = useRef(spans);
@@ -1558,6 +1804,7 @@ export function TextFrameEditor({
 
       <div className="absolute" style={layer}>
         {/* Непрозрачная подложка закрывает старый текст, пока набирают новый. */}
+
         <div className="absolute inset-0 bg-white" />
 
         {selectionRects.map((item) => (
