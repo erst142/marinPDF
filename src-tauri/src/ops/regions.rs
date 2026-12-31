@@ -880,27 +880,28 @@ pub fn regions_of(fills: &[Fill], page: Rect) -> Vec<Region> {
                 })
                 .collect(),
         );
-        let Some(first) = cells.first() else {
+        let Some(first) = cells.first().cloned() else {
             continue;
         };
-        let xs = cluster(
-            cells.iter().flat_map(|cell| [cell.rect.x0, cell.rect.x1]).collect(),
+        // Число столбцов — по левым краям ячеек. Считать
+        // вместе левый и правый края нельзя: у таблицы с одним столбцом их
+        // как раз два, и такая таблица выглядит как настоящая. А по одному
+        // столбцу текст не выравнивается по ячейкам — это рамка, и текст в
+        // ней идёт абзацами.
+        //
+        // Число строк — по обоим краям, как было: строка в одну линию строк
+        // одна, но края у неё два, и таблица из одной строки таблицей и
+        // остаётся.
+        let columns = cluster(
+            cells.iter().map(|cell| cell.rect.x0).collect(),
             EDGE_TOLERANCE,
         )
         .len();
-        let ys = cluster(
+        let rows = cluster(
             cells.iter().flat_map(|cell| [cell.rect.y0, cell.rect.y1]).collect(),
             EDGE_TOLERANCE,
         )
         .len();
-        let kind = if cells.len() >= 2 && xs >= 2 && ys >= 2 {
-            RegionKind::Table
-        } else if cells.len() == 1 && first.rect.width() * first.rect.height() >= MIN_CALLOUT_AREA {
-            RegionKind::Callout
-        } else {
-            continue;
-        };
-
         let mut rect = cells
             .iter()
             .map(|cell| cell.rect)
@@ -911,6 +912,27 @@ pub fn regions_of(fills: &[Fill], page: Rect) -> Vec<Region> {
                 rect = union(rect, members[index].0.rect);
             }
         }
+        let area = rect.width() * rect.height();
+        let kind = if cells.len() >= 2 && columns >= 2 && rows >= 2 {
+            RegionKind::Table
+        } else if area >= MIN_CALLOUT_AREA {
+            // Рамка: один столбец или одна ячейка. Ячейка у неё одна — вся
+            // область: иначе текст в ней читался бы по ячейкам, а не
+            // абзацами.
+            RegionKind::Callout
+        } else {
+            continue;
+        };
+        let cells = if kind == RegionKind::Callout {
+            vec![Cell {
+                rect,
+                slot: rect,
+                fill: first.fill,
+                skip_translate: false,
+            }]
+        } else {
+            cells
+        };
         regions.push(Region { kind, rect, cells });
     }
 
@@ -1938,6 +1960,33 @@ const GRID_ROW_SHARE: f32 = 0.5;
 /// двух колонок страницы — расстояние между столбцами у них одинаковое.
 const TEXT_COLUMN_FILL: f32 = 0.7;
 
+/// Допуск базовых линий в строке таблицы, пункты.
+///
+/// У строки таблицы знаки стоят на одной базовой линии. У строк двух разных
+/// колонок текста, случайно совпавших по высоте, базовые линии свои: такая
+/// строка таблицей не является, а без этой проверки межколонник страницы
+/// принимался за коридор между ячейками, и страница читалась как таблица.
+const BASELINE_TOLERANCE: f32 = 1.2;
+
+/// Стоят ли слова строки на одной базовой линии.
+///
+/// Знаки строки таблицы стоят на одной базовой линии; исключение — надстрочные
+/// знаки и слова другим шрифтом, их единицы. Строка, где четверть знаков
+/// стоит на своей базовой линии, — это две строки рядом, а не строка таблицы.
+fn one_baseline(row: &BorderlessRow) -> bool {
+    if row.words.len() < 2 {
+        return true;
+    }
+    let mut bottoms: Vec<f32> = row.words.iter().map(|word| word.rect.y0).collect();
+    bottoms.sort_by(f32::total_cmp);
+    let middle = bottoms[bottoms.len() / 2];
+    let near = bottoms
+        .iter()
+        .filter(|bottom| (**bottom - middle).abs() <= BASELINE_TOLERANCE)
+        .count();
+    near * 4 >= bottoms.len() * 3
+}
+
 /// Кегль строки: наибольший из кеглей её слов.
 ///
 /// Ноль означает, что у текста нет кегля: так ведут себя буквы, повёрнутые
@@ -2027,6 +2076,11 @@ pub fn grid_tables(rows: &[BorderlessRow]) -> Vec<Region> {
         if size <= 0.0 {
             // Кегля нет: буквы разъезжаются по странице, и каждая из них
             // сошла бы за ячейку. Такая строка столбцом не становится.
+            continue;
+        }
+        // Строка таблицы стоит на одной базовой линии: две строки разных
+        // колонок, случайно совпавшие по высоте, ячейками не становятся.
+        if !one_baseline(&rows[index]) {
             continue;
         }
         for (position, segment) in row.iter().enumerate() {
@@ -2613,6 +2667,21 @@ fn corridor_tables_of(
     // Ячейки строк полосы.
     let mut per_row: Vec<(usize, Vec<CorridorCell>)> = Vec::new();
     for &index in band {
+        // Строка таблицы стоит на одной базовой линии: две строки разных
+        // колонок, случайно совпавшие по высоте, таблицей не являются.
+        if !one_baseline(&rows[index]) {
+            continue;
+        }
+        // Коридор, накрывший слово, — не промежуток между ячейками.
+        //
+        // Промежуток между ячейками пуст: в него не заходит ни одна буква.
+        // Если коридор накрыл слово, то строка не строка таблицы: это две
+        // строки разных колонок, вставшиеся на одну базовую линию. Такая
+        // строка в таблицу не идёт — иначе таблицей становился бы весь текст
+        // страницы, а межколонник между колонками — границей ячеек.
+        if corridor_over_word(&rows[index], corridors) {
+            continue;
+        }
         let cells = cells_of(&rows[index], &segments[index], corridors);
         if cells.len() < 2 {
             // Строка без ячеек — не строка таблицы.
@@ -2634,11 +2703,55 @@ fn corridor_tables_of(
     // читались бы зигзагом.
     let mut tables: Vec<Region> = Vec::new();
     for group in groups_of(&per_row) {
-        if let Some(table) = corridor_table(rows, &group, corridors) {
-            tables.push(table);
+        for block in blocks_of(rows, &group) {
+            if let Some(table) = corridor_table(rows, &block, corridors) {
+                tables.push(table);
+            }
         }
     }
     tables
+}
+
+/// Коридор, накрывающий слово строки, — не промежуток между ячейками.
+fn corridor_over_word(row: &BorderlessRow, corridors: &[Corridor]) -> bool {
+    corridors.iter().any(|corridor| {
+        row.words.iter().any(|word| {
+            word.rect.x1 > corridor.x0 + 0.1 && word.rect.x0 < corridor.x1 - 0.1
+        })
+    })
+}
+
+/// Строки группы делятся на блоки: строки одной таблицы идут подряд.
+///
+/// Между строками таблицы промежуток мал — строка стоит вплотную к соседней.
+/// Большой промежуток означает другой блок страницы: в одну таблицу такие
+/// строки не собираются. Без этого правила таблицей становилась бы вся
+/// страница с двумя колонками текста: строки колонок попадали в неё из
+/// разных мест, и порядок чтения на странице рассыпался.
+fn blocks_of(
+    rows: &[BorderlessRow],
+    group: &[(usize, Vec<CorridorCell>)],
+) -> Vec<Vec<(usize, Vec<CorridorCell>)>> {
+    let mut blocks: Vec<Vec<(usize, Vec<CorridorCell>)>> = Vec::new();
+    let mut current: Vec<(usize, Vec<CorridorCell>)> = Vec::new();
+    let mut previous: Option<Rect> = None;
+    for (index, cells) in group.iter() {
+        let Some(bounds) = row_rect(&rows[*index]) else {
+            continue;
+        };
+        let size = row_size(&rows[*index]);
+        let gap = previous.map(|prev| prev.y0 - bounds.y1).unwrap_or(0.0);
+        let far = size > 0.0 && gap > size * BAND_GAP_EM;
+        if !current.is_empty() && far {
+            blocks.push(std::mem::take(&mut current));
+        }
+        current.push((*index, cells.clone()));
+        previous = Some(bounds);
+    }
+    if !current.is_empty() {
+        blocks.push(current);
+    }
+    blocks
 }
 
 /// Группы строк: строки одной таблицы стоят рядом по X.

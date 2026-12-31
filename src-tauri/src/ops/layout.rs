@@ -1091,6 +1091,49 @@ fn horizontal_overlap(a: Rect, b: Rect) -> f32 {
 // Абзацы
 // ---------------------------------------------------------------------------
 
+/// Кончается ли строка дефисом: слово перенесено по слогам.
+///
+/// Дефис здесь и обычный, и мягкий, и неразрывный: в файле это могут быть
+/// разные знаки, а смысл у них один — слово разрезано.
+pub(crate) fn hyphenated<'a, I>(chars: I) -> bool
+where
+    I: DoubleEndedIterator<Item = &'a char>,
+{
+    chars
+        .rev()
+        .find(|ch| !ch.is_whitespace())
+        .is_some_and(|ch| matches!(ch, '-' | '\u{00AD}' | '\u{2010}' | '\u{2011}'))
+}
+
+/// Начинается ли строка со строчной буквы: продолжение разрезанного слова.
+pub(crate) fn starts_lowercase<'a, I>(chars: I) -> bool
+where
+    I: IntoIterator<Item = &'a char>,
+{
+    chars
+        .into_iter()
+        .find(|ch| !ch.is_whitespace())
+        .is_some_and(|ch| ch.is_lowercase())
+}
+
+/// Продолжает ли абзац перенос по слогам.
+///
+/// Строка, кончающаяся дефисом, и следующая, начатая со строчной буквы, —
+/// одно разрезанное слово, и абзац продолжается. Одного дефиса мало: строка
+/// может кончаться и тире. Одной строчной мало: новый абзац может
+/// начинаться со строчной буквы. Вместе признак надёжен.
+///
+/// Так же поступают Tesseract, MuPDF и PDFBox: перенос по слогам абзац не
+/// заканчивает. Без этого правила абзац рвался на каждом переносе — там,
+/// где строки не выключены по формату и короткая строка не значит конца.
+pub(crate) fn hyphen_continues<'a, I, J>(previous: I, current: J) -> bool
+where
+    I: DoubleEndedIterator<Item = &'a char>,
+    J: IntoIterator<Item = &'a char>,
+{
+    hyphenated(previous) && starts_lowercase(current)
+}
+
 /// Признаки, по которым строка продолжает тот же абзац.
 ///
 /// `block_left` и `block_right` — края уже собранной части абзаца. Строка
@@ -1132,7 +1175,13 @@ fn continues_paragraph(previous: &Line, current: &Line, block_left: f32, block_r
     } else {
         previous.rect.x1 < block_right - size * 2.0
     };
-    if ended_early {
+    // Перенос по слогам: короткая строка — не конец абзаца, слово разрезано.
+    if ended_early
+        && !hyphen_continues(
+            previous.glyphs.iter().map(|glyph| &glyph.ch),
+            current.glyphs.iter().map(|glyph| &glyph.ch),
+        )
+    {
         return false;
     }
     // Красная строка у текущей — начало нового абзаца.
@@ -2350,24 +2399,37 @@ pub fn continues_frame(
     block: (f32, f32),
     line_height: f32,
 ) -> bool {
+    frame_reason(previous, current, block, line_height).is_none()
+}
+
+/// Почему строка не продолжает абзац. None — продолжает.
+///
+/// Причина возвращается строкой, а не знаком: по ней видно, какое правило
+/// сработало, — иначе разрыв абзаца приходится угадывать.
+fn frame_reason(
+    previous: &FrameLine,
+    current: &FrameLine,
+    block: (f32, f32),
+    line_height: f32,
+) -> Option<&'static str> {
     if previous.direction != current.direction || previous.rtl != current.rtl {
-        return false;
+        return Some("направление");
     }
     let gap = previous.baseline - current.baseline;
     if gap < line_height * 0.85 || gap > line_height * 1.45 {
-        return false;
+        return Some("интерлиньяж");
     }
     if (previous.size - current.size).abs() > 0.5 {
-        return false;
+        return Some("кегль");
     }
     if dominant_font(previous) != dominant_font(current) {
-        return false;
+        return Some("гарнитура");
     }
     // Разные колонки не склеиваются, даже если стоят на соседних базовых линиях.
     let shared = (previous.rect.x1.min(current.rect.x1) - previous.rect.x0.max(current.rect.x0)).max(0.0);
     let narrow = previous.rect.width().min(current.rect.width()).max(0.01);
     if shared / narrow < 0.3 {
-        return false;
+        return Some("перекрытие");
     }
     let size = previous.size.max(current.size);
     let ended_early = if previous.rtl {
@@ -2375,12 +2437,24 @@ pub fn continues_frame(
     } else {
         previous.rect.x1 < block.1 - size * 2.0
     };
+    // Перенос по слогам: короткая строка — не конец абзаца, слово разрезано.
+    if ended_early
+        && !hyphen_continues(
+            previous.chars.iter().map(|ch| &ch.ch),
+            current.chars.iter().map(|ch| &ch.ch),
+        )
+    {
+        return Some("строка кончилась раньше края");
+    }
     let indented = if current.rtl {
         block.1 - current.rect.x1
     } else {
         current.rect.x0 - block.0
     };
-    !ended_early && indented <= 2.0
+    if indented > 2.0 {
+        return Some("красная строка");
+    }
+    None
 }
 
 /// Отступ меньше этого — не красная строка, а шум измерения, пункты.

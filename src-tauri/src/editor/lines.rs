@@ -77,7 +77,8 @@ use super::{content, flow, transform, transform_rect, PageSpace, ViewRect};
 use crate::error::{AppError, AppResult};
 use crate::ops::info::{self, Direction, Glyph};
 use crate::ops::layout::{
-    self, AiArea, ColumnBounds, FrameChar, FrameKind, FrameLine, FrameRegion, PageFrames, TextFrameInfo,
+    self, hyphenated, starts_lowercase, AiArea, ColumnBounds, FrameChar, FrameKind, FrameLine,
+    FrameRegion, PageFrames, TextFrameInfo,
 };
 use crate::ops::layout_ai::AiRegion;
 use crate::ops::{columns, regions, OpOutcome, Rgb, SourceRef, Timer};
@@ -663,6 +664,10 @@ struct Shape {
     bottom: f32,
     size: f32,
     rtl: bool,
+    /// Строка кончается дефисом — слово перенесено по слогам.
+    hyphen: bool,
+    /// Строка начинается со строчной — продолжение разрезанного слова.
+    lower: bool,
 }
 
 impl Shape {
@@ -675,6 +680,8 @@ impl Shape {
             bottom: r.y0,
             size: line.size.max(1.0),
             rtl: line.rtl,
+            hyphen: hyphenated(line.chars.iter().map(|(ch, _)| ch)),
+            lower: starts_lowercase(line.chars.iter().map(|(ch, _)| ch)),
         }
     }
 }
@@ -707,7 +714,9 @@ fn continues(previous: &Shape, current: &Shape, block: (f32, f32)) -> bool {
     } else {
         (previous.x1 < block.1 - size * 2.0, current.x0 > previous.x0 + size * 1.2)
     };
-    !ended && !indented
+    // Перенос по слогам: короткая строка — не конец абзаца, слово разрезано.
+    let hyphen = previous.hyphen && current.lower;
+    (!ended || hyphen) && !indented
 }
 
 /// Абзацы: строка присоединяется к первому открытому абзацу, который она
