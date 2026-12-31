@@ -782,6 +782,7 @@ export function IconButton({
   disabled,
   active,
   className,
+  wrapperClassName,
   size = 'md',
 }: {
   icon: ReactNode;
@@ -790,10 +791,17 @@ export function IconButton({
   disabled?: boolean;
   active?: boolean;
   className?: string;
+  /**
+   * Классы обёртки с подсказкой. `className` попадает на саму кнопку, а она
+   * лежит внутри обёртки `relative inline-flex`: `absolute` на кнопке
+   * считается от этой обёртки, а не от карточки, и кнопка уезжает. Кому нужно
+   * поднять кнопку из потока — вешает позиционирование сюда.
+   */
+  wrapperClassName?: string;
   size?: 'sm' | 'md';
 }) {
   return (
-    <Tooltip label={label}>
+    <Tooltip label={label} className={wrapperClassName}>
       <button
         type="button"
         aria-label={label}
@@ -1847,6 +1855,23 @@ export function Panel({
       if (opener?.isConnected) opener.focus();
     };
   }, []);
+
+  // Шторка сообщает свою ширину уведомлениям: правый нижний угол окна занимает
+  // её подвал с кнопкой главного действия, и всплывашка в этом углу накрыла бы
+  // кнопку и перехватила щелчок. Уведомления читают переменную и встают слева
+  // от шторки (см. `Notices` в `Shell.tsx`).
+  //
+  // Переменная живёт на корне, только пока панель на экране: сняли панель —
+  // вернули угол. Мерять шторку со стороны уведомлений нельзя: наблюдатель
+  // размеров срабатывает и тогда, когда панель уже сняли с разметки, а
+  // прямоугольник у неё в этот миг нулевой — стопка уезжала за левый край.
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty('--mp-panel-width', `${width}px`);
+    return () => {
+      root.style.removeProperty('--mp-panel-width');
+    };
+  }, [width]);
 
   const onResizeDown = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();

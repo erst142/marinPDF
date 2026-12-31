@@ -327,7 +327,7 @@ export function CompressTool({ onClose }: ToolProps) {
               { value: 'extreme', label: t('tools.optimize.level.extreme') },
             ]}
           />
-          <p className="text-[11px] leading-relaxed text-muted">{LEVEL_HINTS[level]}</p>
+          <p className="text-[11px] leading-relaxed text-muted">{t(LEVEL_HINTS[level])}</p>
         </Section>
 
         <Callout>
@@ -554,17 +554,22 @@ const OCR_LANGUAGE_NAMES: Record<string, MessageKey> = {
   en: 'lang.en',
   af: 'lang.af',
   bs: 'lang.bs',
+  cs: 'lang.cs',
   cy: 'lang.cy',
   da: 'lang.da',
+  de: 'lang.de',
   el: 'lang.el',
+  es: 'lang.es',
   et: 'lang.et',
   fa: 'lang.fa',
+  fr: 'lang.fr',
   ga: 'lang.ga',
   hi: 'lang.hi',
   hr: 'lang.hr',
   hu: 'lang.hu',
   id: 'lang.id',
   is: 'lang.is',
+  it: 'lang.it',
   la: 'lang.la',
   lt: 'lang.lt',
   lv: 'lang.lv',
@@ -572,6 +577,8 @@ const OCR_LANGUAGE_NAMES: Record<string, MessageKey> = {
   ms: 'lang.ms',
   ne: 'lang.ne',
   nl: 'lang.nl',
+  pl: 'lang.pl',
+  pt: 'lang.pt',
   sa: 'lang.sa',
   sk: 'lang.sk',
   sl: 'lang.sl',
@@ -583,9 +590,14 @@ const OCR_LANGUAGE_NAMES: Record<string, MessageKey> = {
   te: 'lang.te',
   th: 'lang.th',
   tl: 'lang.tl',
+  tr: 'lang.tr',
   ur: 'lang.ur',
   uz: 'lang.uz',
   no: 'lang.no',
+  ar: 'lang.ar',
+  ja: 'lang.ja',
+  ko: 'lang.ko',
+  zh: 'lang.zh',
 };
 
 /**
@@ -747,7 +759,7 @@ export function OcrTool({ onClose }: ToolProps) {
     engineChoice === 'ppocr'
       ? (ppocr?.languages ?? []).map((code) => ({
           value: code,
-          label: OCR_LANGUAGE_NAMES[code] ?? code,
+          label: OCR_LANGUAGE_NAMES[code] ? t(OCR_LANGUAGE_NAMES[code]) : code,
         }))
       : (engine?.languages ?? []).map((item) => ({ value: item.tag, label: item.name }));
 

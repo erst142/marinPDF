@@ -338,7 +338,7 @@ export function TablesTool({ onClose }: ToolProps) {
                             <span className="flex items-center gap-1.5">
                               {column.header}
                               <Badge tone={KIND_TONE[column.kind]}>
-                                {KIND_LABEL[column.kind]}
+                                {t(KIND_LABEL[column.kind])}
                               </Badge>
                             </span>
                           </th>

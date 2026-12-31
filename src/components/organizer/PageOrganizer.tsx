@@ -1314,7 +1314,7 @@ export function PageOrganizer({ open, onClose }: { open: boolean; onClose: () =>
           <ToolButton
             icon={Trash2}
             label={t('common.delete')}
-            hint={allSelected ? t('viewer.sidebar.needOnePage') : 'Delete'}
+            hint={allSelected ? t('viewer.sidebar.needOnePage') : undefined}
             danger
             disabled={!hasSelection || allSelected || busy}
             onClick={() => remove(selection)}

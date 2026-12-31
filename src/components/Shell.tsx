@@ -44,11 +44,33 @@ export function Notices() {
   // программа чтения с экрана следит за областью и объявляет то, что в ней
   // появилось. Если бы она появлялась вместе с первым уведомлением, его
   // появление осталось бы необъявленным.
+  //
+  // Отступ справа — на ширину открытой шторки инструмента: правый нижний угол
+  // окна занимает её подвал с кнопкой главного действия, и уведомление в этом
+  // углу накрыло бы кнопку и перехватило щелчок. Ширину сообщает сама шторка —
+  // `--mp-panel-width` на корне, см. `Panel` в `ui.tsx`; без шторки переменной
+  // нет, и стопка возвращается к краю. `1rem` — тот же отступ, что был у
+  // класса `right-4`.
+  //
+  // Ширина стопки — 24rem, но не больше места, что осталось слева от шторки:
+  // окно сужается до 1024 px, а шторка растягивается до 640, и стопка в 384 px
+  // уезжала за левый край на 32 px. Проценты здесь — от видимой части окна
+  // (стопка `fixed`), а не `vw`: в `vw` входит полоса прокрутки.
+  //
+  // Два предела страхуют от вырожденного случая — шторки, которая шире окна
+  // (масштаб 150 % в окне минимальной ширины): уже 8rem стопка не сжимается, а
+  // отступ справа не даёт ей уехать за левый край. Тогда она ложится поверх
+  // левого края шторки: уведомление целиком в окне лучше, чем спрятанное за
+  // окном. Карточка при такой ширине перестраивается, см. `NoticeCard`.
   return (
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none fixed bottom-10 right-4 z-50 flex w-96 flex-col gap-2"
+      className="pointer-events-none fixed bottom-10 z-50 flex w-96 flex-col gap-2 @container"
+      style={{
+        right: 'min(calc(var(--mp-panel-width, 0px) + 1rem), calc(100% - 9rem))',
+        maxWidth: 'max(8rem, calc(100% - var(--mp-panel-width, 0px) - 2rem))',
+      }}
     >
       {notices.map((notice) => (
         <NoticeCard key={notice.id} notice={notice} onDismiss={dismiss} />
@@ -145,12 +167,19 @@ function NoticeCard({
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       className={clsx(
-        'pointer-events-auto rounded-xl border px-4 py-3 shadow-2xl backdrop-blur',
+        'pointer-events-auto relative rounded-xl border px-4 py-3 shadow-2xl backdrop-blur',
         closing ? 'mp-anim-toast-out' : 'mp-anim-toast',
         tone,
       )}
     >
-      <div className="flex items-start gap-2.5">
+      {/* В узкой стопке (уже 14rem) текст уходит на вторую строку, а кнопка
+          закрытия всплывает в правый верхний угол: в одну строку рядом со
+          значком и кнопкой тексту остаётся три-четыре символа, и уведомление
+          вытягивается в ленту. Позиционируется обёртка кнопки, а не сама
+          кнопка: `IconButton` оборачивает кнопку в `span` с подсказкой, и
+          `absolute` на кнопке считался от этой обёртки — кнопка уезжала в
+          левый нижний угол окна. */}
+      <div className="flex items-start gap-2.5 @max-[14rem]:flex-wrap">
         <span className={clsx('mt-0.5 shrink-0', iconTone)}>
           {notice.kind === 'progress' ? (
             <Spinner className="h-3.5 w-3.5" />
@@ -158,7 +187,7 @@ function NoticeCard({
             <Icon className="h-4 w-4" />
           )}
         </span>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 break-words @max-[14rem]:basis-full">
           <p className="text-xs font-semibold text-primary">{notice.title}</p>
           {notice.detail && (
             <p className="mt-1 text-[11px] leading-relaxed text-secondary">{notice.detail}</p>
@@ -175,9 +204,12 @@ function NoticeCard({
             <button
               type="button"
               onClick={() => reveal(notice.outputs![0])}
-              className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-medium text-accent-soft-fg transition-colors hover:underline"
+              className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-medium text-accent-soft-fg transition-colors hover:underline @max-[14rem]:items-start @max-[14rem]:text-left"
             >
-              <FolderSearch className="h-3.5 w-3.5" />
+              {/* В узкой карточке подпись переносится на две строки: значок
+                  остаётся у первой строки, а текст выравнивается по левому
+                  краю — по центру вторая строка смотрелась оторванно. */}
+              <FolderSearch className="h-3.5 w-3.5 @max-[14rem]:mt-px @max-[14rem]:shrink-0" />
               {t('shell.notice.showInFolder')}
             </button>
           )}
@@ -187,7 +219,8 @@ function NoticeCard({
           label={t('shell.notice.dismiss')}
           size="sm"
           onClick={dismiss}
-          className="-mr-1 -mt-1 shrink-0"
+          className="-mr-1 -mt-1 shrink-0 @max-[14rem]:m-0"
+          wrapperClassName="@max-[14rem]:absolute @max-[14rem]:right-3 @max-[14rem]:top-2"
         />
       </div>
     </div>
