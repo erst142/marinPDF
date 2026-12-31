@@ -52,6 +52,7 @@ pub mod scan;
 pub mod share;
 pub mod textfont;
 pub mod textprobe;
+pub mod update;
 pub mod util;
 pub mod winocr;
 pub mod wintheme;
@@ -529,6 +530,11 @@ pub fn run() {
             commands::batch_cancel,
             commands::batch_answer,
             commands::collect_pdf_files,
+            // --- обновление ---
+            commands::app_update_check,
+            commands::app_update_download,
+            commands::app_update_install,
+            commands::app_update_cancel,
             // --- оцифровка ---
             commands::scanner_support,
             commands::scanner_capabilities,

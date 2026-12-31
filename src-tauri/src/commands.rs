@@ -29,7 +29,7 @@ use crate::ops::{
     notify, ocr, office, optimize, organize, privacy, progress, search, secure, shell_job, shellext, tables,
     terms, translate, OpOutcome, SourceRef,
 };
-use crate::{ai, editor, nmt, opening, p2p, pageproto, pdfium_engine, picker, print, scan, share, util, wintheme};
+use crate::{ai, editor, nmt, opening, p2p, pageproto, pdfium_engine, picker, print, scan, share, update, util, wintheme};
 
 // ---------------------------------------------------------------------------
 // Общее состояние
@@ -2693,6 +2693,44 @@ pub async fn collect_pdf_files(dir: String, recursive: Option<bool>) -> AppResul
         Ok(files.iter().map(|p| util::path_str(p)).collect())
     })
     .await
+}
+
+// ---------------------------------------------------------------------------
+// Обновление с GitHub
+// ---------------------------------------------------------------------------
+
+/// Спрашивает GitHub о последнем релизе: есть ли обновление и что в нём.
+///
+/// Запрос идёт из ядра, а не из интерфейса: политика безопасности окна
+/// (`connect-src`) наружу не пускает.
+#[tauri::command]
+pub async fn app_update_check() -> AppResult<update::UpdateInfo> {
+    update::check().await
+}
+
+/// Скачивает установщик обновления и отдаёт путь к файлу.
+#[tauri::command]
+pub async fn app_update_download() -> AppResult<String> {
+    let url = update::installer_url().await?;
+    let path = update::download(&url).await?;
+    Ok(util::path_str(&path))
+}
+
+/// Готовит установку: программа закроется, установщик запустится сам.
+///
+/// Установщик переписывает файлы программы, а программа их держит, пока
+/// работает. Поэтому запускает его помощник — он ждёт, пока программа
+/// закроется. Отменить подготовку можно командой `app_update_cancel`.
+#[tauri::command]
+pub async fn app_update_install(path: String) -> AppResult<()> {
+    update::install(&PathBuf::from(path))
+}
+
+/// Отменяет подготовленную установку: установщик не запустится.
+#[tauri::command]
+pub async fn app_update_cancel() -> AppResult<()> {
+    update::cancel();
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

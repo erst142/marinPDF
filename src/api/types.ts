@@ -163,6 +163,24 @@ export interface AppEnvironment {
   userName: string | null;
 }
 
+/** Что программа знает об обновлении с GitHub. */
+export interface UpdateInfo {
+  /** Версия, что собрана в программе. */
+  current: string;
+  /** Версия последнего релиза на GitHub. */
+  latest: string;
+  /** Есть ли обновление. */
+  available: boolean;
+  /** Что нового в релизе — текст заметок. */
+  notes: string;
+  /** Страница релиза. */
+  url: string;
+  /** Имя файла установщика. */
+  installer: string | null;
+  /** Размер установщика, байты. */
+  size: number | null;
+}
+
 /** Оформление Windows: тема и цвет акцента. */
 export interface SystemTheme {
   /** `light` или `dark`. */

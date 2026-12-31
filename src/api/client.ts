@@ -21,6 +21,7 @@ import type {
   AiManagerView,
   AiSettings,
   AppEnvironment,
+  UpdateInfo,
   SystemTheme,
   BatchAnswer,
   BatchJob,
@@ -434,6 +435,28 @@ export async function pickSavePath(
 // ---------------------------------------------------------------------------
 
 export const environment = () => call<AppEnvironment>('app_environment');
+
+/**
+ * Спрашивает GitHub о последнем релизе: есть ли обновление и что в нём.
+ *
+ * Запрос идёт из ядра: политика безопасности окна наружу не пускает.
+ */
+export const appUpdateCheck = () => call<UpdateInfo>('app_update_check');
+
+/** Скачивает установщик обновления и отдаёт путь к файлу. */
+export const appUpdateDownload = () => call<string>('app_update_download');
+
+/**
+ * Готовит установку: программа закроется, установщик запустится сам.
+ *
+ * Установщик переписывает файлы программы, а программа их держит, пока
+ * работает: запускает его помощник, и тот ждёт закрытия программы.
+ */
+export const appUpdateInstall = (path: string) =>
+  call<void>('app_update_install', { path });
+
+/** Отменяет подготовленную установку: установщик не запустится. */
+export const appUpdateCancel = () => call<void>('app_update_cancel');
 /**
  * Интерфейс нарисован — пора показать главное окно.
  *

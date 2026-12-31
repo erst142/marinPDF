@@ -84,6 +84,7 @@ import type {
   OfficeEngineId,
   PrinterInfo,
   TranslationProvider,
+  UpdateInfo,
 } from '../../api/types';
 import {
   Badge,
@@ -1661,6 +1662,151 @@ function ConvertSection({
   );
 }
 
+/**
+ * Обновление с GitHub: проверка, закачка установщика и его запуск.
+ *
+ * Проверка и закачка идут из ядра: политика безопасности окна наружу не
+ * пускает, а установщик должен прийти с GitHub — иначе это был бы запуск
+ * чужого файла.
+ */
+function UpdateBlock() {
+  const { t } = useLang();
+  const [info, setInfo] = useState<UpdateInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [downloaded, setDownloaded] = useState<string | null>(null);
+
+  const fail = useCallback((failure: unknown) => {
+    setError(failure instanceof Error ? failure.message : String(failure));
+  }, []);
+
+  const check = useCallback(async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setInfo(await api.appUpdateCheck());
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      setBusy(false);
+    }
+  }, [fail]);
+
+  const download = useCallback(async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setDownloaded(await api.appUpdateDownload());
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      setBusy(false);
+    }
+  }, [fail]);
+
+  const install = useCallback(async () => {
+    if (!downloaded) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.appUpdateInstall(downloaded);
+    } catch (failure) {
+      fail(failure);
+      setBusy(false);
+      return;
+    }
+    // Установщик переписывает файлы программы, а программа их держит, пока
+    // работает: запускает его помощник, и тот ждёт её закрытия.
+    //
+    // Закрывать надо главное окно — настройки живут в своём, и закрытие
+    // этого окна программу не остановит.
+    if (!api.isDesktop()) return;
+    const { getAllWindows, getCurrentWindow } = await import('@tauri-apps/api/window');
+    const windows = await getAllWindows();
+    const main = windows.find((item) => item.label === 'main');
+    await main?.close();
+    // Окно могло остаться: человек отказался сохранять документы. Тогда
+    // установку отменяем — без его решения она начаться не должна.
+    await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    const alive = await main
+      ?.isVisible()
+      .catch(() => false);
+    if (alive) {
+      await api.appUpdateCancel().catch(() => undefined);
+      setError(t('settings.about.update.postponed'));
+      setBusy(false);
+      return;
+    }
+    // Главное окно закрыто — закрываем и это: программа должна выйти, иначе
+    // помощник будет ждать её закрытия впустую.
+    await getCurrentWindow().close().catch(() => undefined);
+  }, [downloaded, fail, t]);
+
+  const version = info
+    ? info.available
+      ? t('settings.about.update.available', { version: info.latest })
+      : t('settings.about.update.upToDate')
+    : t('settings.about.update.hint');
+
+  return (
+    <div className="rounded-xl border border-line bg-base p-4">
+      <DataRow
+        label={t('settings.about.update.label')}
+        value={
+          <span className="text-[11px] text-secondary">
+            {info
+              ? t('settings.about.update.current', { version: info.current })
+              : t('settings.about.update.hint')}
+          </span>
+        }
+      />
+      <p className="mt-1 text-[11px] leading-snug text-muted">{version}</p>
+      {info?.notes && (
+        <details className="mt-3">
+          <summary className="cursor-pointer text-[11px] text-secondary">
+            {t('settings.about.update.notes')}
+          </summary>
+          <p className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed text-muted">
+            {info.notes}
+          </p>
+        </details>
+      )}
+      {downloaded && (
+        <p className="mt-2 text-[11px] text-muted">
+          {t('settings.about.update.downloaded', {
+            name: info?.installer ?? downloaded,
+            size: info?.size ? formatBytes(info.size) : '',
+          })}
+        </p>
+      )}
+      {error && (
+        <div className="mt-3">
+          <Callout kind="danger">{error}</Callout>
+        </div>
+      )}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button variant="ghost" disabled={busy} onClick={() => void check()}>
+          {busy ? <Spinner className="h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5" />}
+          {t('settings.about.update.check')}
+        </Button>
+        {info?.available && !downloaded && (
+          <Button disabled={busy} onClick={() => void download()}>
+            {t('settings.about.update.download')}
+          </Button>
+        )}
+        {downloaded && (
+          <Button disabled={busy} onClick={() => void install()}>
+            {t('settings.about.update.install')}
+          </Button>
+        )}
+      </div>
+      <p className="mt-2 text-[11px] leading-snug text-muted">
+        {t('settings.about.update.close')}
+      </p>
+    </div>
+  );
+}
+
 function AboutSection({
   environment,
   failed,
@@ -1711,6 +1857,10 @@ function AboutSection({
               </p>
             </div>
           </div>
+
+          <Section title={t("settings.about.section.update")}>
+            <UpdateBlock />
+          </Section>
 
           <Section title={t("settings.about.section.core")}>
             <div className="rounded-xl border border-line bg-base p-4">
